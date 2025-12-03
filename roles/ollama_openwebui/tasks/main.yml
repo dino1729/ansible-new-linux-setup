@@ -1,0 +1,205 @@
+---
+# roles/ollama_openwebui/tasks/main.yml
+
+# Installs Ollama via official install script and deploys Open WebUI in Docker
+# This role requires Docker to be already installed (nvidia_docker role)
+
+- name: Display Ollama and Open WebUI setup info
+  ansible.builtin.debug:
+    msg:
+      - "========================================="
+      - "Installing Ollama + Open WebUI"
+      - "========================================="
+      - "This will install:"
+      - "  - Ollama (via official curl script)"
+      - "  - Open WebUI (Docker container)"
+      - ""
+      - "Ollama will be configured to listen on {{ ollama_host }}"
+      - "Open WebUI will be accessible on port {{ openwebui_host_port }}"
+      - "========================================="
+
+# Install Ollama via official install script
+- name: Check if Ollama is already installed
+  ansible.builtin.stat:
+    path: /usr/local/bin/ollama
+  register: ollama_binary
+
+- name: Download and install Ollama
+  ansible.builtin.shell: |
+    curl -fsSL {{ ollama_install_script_url }} | sh
+  args:
+    executable: /bin/bash
+  when: not ollama_binary.stat.exists
+  register: ollama_install
+  changed_when: "'Ollama has been installed' in ollama_install.stdout or 'Installing ollama' in ollama_install.stdout"
+
+- name: Display Ollama installation result
+  ansible.builtin.debug:
+    msg: "Ollama installation completed successfully"
+  when: ollama_install.changed
+
+- name: Display Ollama already installed message
+  ansible.builtin.debug:
+    msg: "Ollama is already installed, skipping installation"
+  when: not ollama_install.changed and ollama_binary.stat.exists
+
+# Configure Ollama systemd service to listen on all interfaces
+- name: Create systemd override directory for Ollama service
+  ansible.builtin.file:
+    path: /etc/systemd/system/ollama.service.d
+    state: directory
+    mode: '0755'
+
+- name: Create Ollama systemd override configuration
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/ollama.service.d/override.conf
+    content: |
+      [Service]
+      Environment="OLLAMA_HOST={{ ollama_host }}"
+    mode: '0644'
+  register: ollama_override
+
+- name: Reload systemd daemon
+  ansible.builtin.systemd:
+    daemon_reload: yes
+  when: ollama_override.changed
+
+- name: Ensure Ollama service is enabled and started
+  ansible.builtin.systemd:
+    name: ollama
+    enabled: yes
+    state: restarted
+  when: ollama_override.changed
+
+- name: Ensure Ollama service is running
+  ansible.builtin.systemd:
+    name: ollama
+    state: started
+  when: not ollama_override.changed
+
+- name: Wait for Ollama to be ready
+  ansible.builtin.wait_for:
+    host: "{{ ollama_host.split(':')[0] if ollama_host.split(':')[0] != '0.0.0.0' else '127.0.0.1' }}"
+    port: "{{ ollama_host.split(':')[1] }}"
+    delay: 2
+    timeout: 30
+    state: started
+
+# Deploy model pull script to user's home directory
+- name: Get user home directory
+  ansible.builtin.shell: "getent passwd {{ ollama_user }} | cut -d: -f6"
+  register: user_home_output
+  changed_when: false
+  when: ollama_user is defined
+
+- name: Deploy Ollama model pull script to user home directory
+  ansible.builtin.template:
+    src: pull-ollama-models.sh.j2
+    dest: "{{ user_home_output.stdout }}/pull-ollama-models.sh"
+    owner: "{{ ollama_user }}"
+    group: "{{ ollama_user }}"
+    mode: '0755'
+  when: ollama_user is defined and user_home_output.stdout is defined
+
+# Deploy Open WebUI Docker container
+- name: Check if Open WebUI container already exists
+  ansible.builtin.command: docker ps -a -q -f name={{ openwebui_container_name }}
+  register: openwebui_container_check
+  changed_when: false
+  failed_when: false
+
+- name: Remove existing Open WebUI container if it exists
+  ansible.builtin.command: docker rm -f {{ openwebui_container_name }}
+  when: openwebui_container_check.stdout != ""
+  changed_when: true
+
+- name: Pull Open WebUI Docker image
+  ansible.builtin.command: docker pull {{ openwebui_docker_image }}
+  register: docker_pull
+  changed_when: "'Downloaded newer image' in docker_pull.stdout or 'Status: Downloaded' in docker_pull.stdout"
+
+- name: Deploy Open WebUI Docker container
+  community.docker.docker_container:
+    name: "{{ openwebui_container_name }}"
+    image: "{{ openwebui_docker_image }}"
+    state: started
+    restart_policy: always
+    ports:
+      - "{{ openwebui_host_port }}:8080"
+    volumes:
+      - "{{ openwebui_volume_name }}:/app/backend/data"
+    etc_hosts:
+      host.docker.internal: host-gateway
+  register: openwebui_deploy
+
+- name: Wait for Open WebUI to be ready
+  ansible.builtin.wait_for:
+    host: 127.0.0.1
+    port: "{{ openwebui_host_port }}"
+    delay: 5
+    timeout: 60
+    state: started
+
+- name: Get server IP address for display
+  ansible.builtin.shell: |
+    hostname -I | awk '{print $1}'
+  register: server_ip
+  changed_when: false
+
+- name: Display Ollama and Open WebUI setup completion
+  ansible.builtin.debug:
+    msg:
+      - "========================================="
+      - "✓ Ollama + Open WebUI Setup Complete!"
+      - "========================================="
+      - ""
+      - "Ollama Service:"
+      - "  - Status: Running"
+      - "  - Host: {{ ollama_host }}"
+      - "  - Check status: systemctl status ollama"
+      - "  - View logs: journalctl -u ollama -f"
+      - ""
+      - "Open WebUI:"
+      - "  - Status: Running in Docker"
+      - "  - Container name: {{ openwebui_container_name }}"
+      - "  - Local access: http://localhost:{{ openwebui_host_port }}"
+      - "  - Remote access: http://{{ server_ip.stdout }}:{{ openwebui_host_port }}"
+      - "  - Check container: docker ps -f name={{ openwebui_container_name }}"
+      - "  - View logs: docker logs {{ openwebui_container_name }} -f"
+      - ""
+      - "Quick Start:"
+      - "  1. Open http://{{ server_ip.stdout }}:{{ openwebui_host_port }} in your browser"
+      - "  2. Create an account (first user becomes admin)"
+      - "  3. Pull models using the helper script: ~/pull-ollama-models.sh"
+      - "  4. Start chatting with your local LLM!"
+      - ""
+      - "Model Pull Script:"
+      - "  - Location: ~/pull-ollama-models.sh"
+      - "  - Pull all models (8GB+ RAM): ./pull-ollama-models.sh"
+      - "  - Quick mode (4GB+ RAM): ./pull-ollama-models.sh --quick"
+      - "  - Low-resource mode (2GB+ RAM, Raspberry Pi): ./pull-ollama-models.sh --low-resource"
+      - "  - Pull and test: ./pull-ollama-models.sh --test"
+      - ""
+      - "Latest Standard Models (8GB+ RAM):"
+      - "  - qwen2.5:7b (7B params, ~5GB, excellent reasoning)"
+      - "  - llama3.1:8b (8B params, ~5GB, Meta's latest)"
+      - "  - mistral:7b (7B params, ~4.5GB, fast coding)"
+      - "  - qwen2.5:14b (14B params, ~9GB, advanced analysis)"
+      - "  - llama3.3:70b (70B params, ~40GB, most capable)"
+      - ""
+      - "Latest Low-Resource Models (2GB+ RAM, Raspberry Pi):"
+      - "  - gemma3:270m (270M params, ~400MB, ultra-lightweight)"
+      - "  - gemma3:1b (1B params, ~800MB, Gemini-based)"
+      - "  - llama3.2:1b (1B params, ~800MB, Meta's edge model)"
+      - "  - llama3.2:3b (3B params, ~2GB, enhanced capabilities)"
+      - "  - phi3:3.8b (3.8B params, ~2.3GB, Microsoft reasoning)"
+      - "  - smollm2:1.7b (1.7B params, ~1GB, Hugging Face)"
+      - "  - openthinker:7b (7B params, ~4.5GB, reasoning - Pi 5)"
+      - ""
+      - "Useful Commands:"
+      - "  - List models: ollama list"
+      - "  - Pull a model: ollama pull <model-name>"
+      - "  - Remove a model: ollama rm <model-name>"
+      - "  - Run a model in CLI: ollama run <model-name>"
+      - ""
+      - "========================================="

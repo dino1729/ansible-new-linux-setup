@@ -1,0 +1,12 @@
+---
+# roles/nvidia_driver/defaults/main.yml
+
+# This will be dynamically detected if not provided
+# Set to a specific version like "nvidia-driver-550" or "nvidia-driver-580-open" to override auto-detection
+nvidia_driver_name: ""
+
+# Force open kernel modules (for Blackwell and newer GPUs)
+# Set to true to force open kernel modules, false to force proprietary
+# Leave undefined or empty to auto-detect based on GPU
+# force_open_driver: true
+

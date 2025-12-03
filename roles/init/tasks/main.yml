@@ -1,0 +1,103 @@
+---
+# roles/init/tasks/main.yml
+
+# Performs initialization tasks: OS validation and user setup
+
+- name: Set target user (current user running playbook)
+  ansible.builtin.set_fact:
+    target_user: "{{ ansible_user_id }}"
+
+- name: Display OS compatibility information
+  ansible.builtin.debug:
+    msg:
+      - "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+      - "OS Compatibility Check"
+      - "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+      - "Current OS:       {{ ansible_distribution }} {{ ansible_distribution_version }}"
+      - "OS Family:        {{ ansible_os_family }}"
+      - "Target User:      {{ target_user }}"
+      - ""
+      - "Supported distributions:"
+      - "  - Ubuntu 22.04, 24.04, 25.10"
+      - "  - Debian 11, 12"
+      - "  - Fedora 39, 40, 41"
+      - "  - Raspbian (latest)"
+      - "  - WSL2 (Ubuntu/Debian)"
+      - "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+  when: show_compatibility_info | default(true) | bool
+
+- name: Check OS distribution is supported
+  ansible.builtin.assert:
+    that:
+      - ansible_distribution in ["Ubuntu", "Debian", "Fedora", "Raspbian"]
+    fail_msg: |
+      ❌ Unsupported OS Distribution: {{ ansible_distribution }}
+
+      This playbook supports:
+        - Ubuntu 22.04, 24.04, 25.10
+        - Debian 11, 12
+        - Fedora 39, 40, 41
+        - Raspbian (Raspberry Pi OS)
+
+      Current: {{ ansible_distribution }} {{ ansible_distribution_version }}
+
+      To bypass (not recommended): -e skip_os_validation=true
+    quiet: false
+  when: not (skip_os_validation | default(false) | bool)
+
+- name: Validate Ubuntu version meets minimum requirements
+  ansible.builtin.assert:
+    that:
+      - ansible_distribution_version is version(ubuntu_min_version, '>=')
+    fail_msg: |
+      ❌ Ubuntu Version Too Old
+      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+      Current:   Ubuntu {{ ansible_distribution_version }}
+      Required:  Ubuntu {{ ubuntu_min_version }} or higher
+      Tested on: Ubuntu {{ ubuntu_tested_version }}
+
+      Solutions:
+      1. Upgrade to Ubuntu {{ ubuntu_tested_version }} (recommended)
+      2. Upgrade to Ubuntu {{ ubuntu_min_version }} minimum
+      3. Skip validation: -e skip_os_validation=true
+      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    quiet: false
+  when:
+    - ansible_distribution == "Ubuntu"
+    - not (skip_os_validation | default(false) | bool)
+
+- name: Display info for non-Ubuntu distributions
+  ansible.builtin.debug:
+    msg:
+      - "⚠️  Note: Non-Ubuntu Distribution Detected"
+      - "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+      - "Distribution: {{ ansible_distribution }} {{ ansible_distribution_version }}"
+      - ""
+      - "This playbook is fully tested on Ubuntu but supports:"
+      - "  - Debian 11, 12"
+      - "  - Fedora 39, 40, 41"
+      - "  - Raspbian (Raspberry Pi OS)"
+      - ""
+      - "Most features will work. Some GPU features may require adjustments."
+      - "Proceeding with installation..."
+      - "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+  when:
+    - ansible_distribution != "Ubuntu"
+    - show_compatibility_info | default(true) | bool
+
+- name: Detect WSL2 environment
+  ansible.builtin.set_fact:
+    is_wsl: "{{ 'microsoft' in ansible_kernel | lower or 'WSL' in ansible_kernel }}"
+
+- name: Debug info
+  ansible.builtin.debug:
+    msg: [
+      "ansible_version={{ ansible_version }}",
+      "ansible_user_id={{ ansible_user_id }}",
+      "target_user={{ target_user }}",
+      "ansible_os_family={{ ansible_os_family }}",
+      "ansible_distribution={{ ansible_distribution }}",
+      "ansible_distribution_version={{ ansible_distribution_version }}",
+      "is_wsl={{ is_wsl }}"
+    ]
+

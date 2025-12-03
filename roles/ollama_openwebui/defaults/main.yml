@@ -1,0 +1,12 @@
+---
+# roles/ollama_openwebui/defaults/main.yml
+
+# Ollama configuration
+ollama_host: "0.0.0.0:11434"
+ollama_install_script_url: "https://ollama.com/install.sh"
+
+# Open WebUI Docker container configuration
+openwebui_docker_image: "ghcr.io/open-webui/open-webui:main"
+openwebui_container_name: "open-webui"
+openwebui_host_port: 3000
+openwebui_volume_name: "open-webui"

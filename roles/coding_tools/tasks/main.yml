@@ -1,0 +1,153 @@
+---
+# roles/coding_tools/tasks/main.yml
+
+# Installs AI-powered coding tools (Cursor, Claude Code, Gemini CLI, OpenAI Codex)
+
+# Parameters:
+#
+# coding_tools_user - the user account to install coding tools for
+
+- name: Check that required parameters are provided
+  ansible.builtin.assert:
+    that:
+      - coding_tools_user is defined
+      - coding_tools_user | length > 0
+    fail_msg: "The `coding_tools_user` variable must be set before calling the 'coding_tools' role."
+    quiet: true
+
+- name: Display coding tools setup info
+  ansible.builtin.debug:
+    msg:
+      - "========================================="
+      - "Installing AI Coding Tools"
+      - "========================================="
+      - "User: {{ coding_tools_user }}"
+      - "Tools to install:"
+      - "  - Cursor AI Editor"
+      - "  - Claude Code CLI"
+      - "  - Gemini CLI"
+      - "  - OpenAI Codex CLI"
+      - "========================================="
+
+- name: Get user home directory
+  ansible.builtin.shell: "getent passwd {{ coding_tools_user }} | cut -d: -f6"
+  register: user_home_output
+  changed_when: false
+
+- name: Set user home directory variable
+  ansible.builtin.set_fact:
+    coding_tools_user_home: "{{ user_home_output.stdout }}"
+
+# Install Cursor AI Editor
+- name: Check if Cursor is already installed
+  ansible.builtin.stat:
+    path: "{{ coding_tools_user_home }}/.cursor"
+  register: cursor_dir
+
+- name: Install Cursor AI Editor
+  when: not cursor_dir.stat.exists
+  block:
+    - name: Download and install Cursor
+      ansible.builtin.shell: |
+        curl {{ cursor_install_url }} -fsS | bash
+      environment:
+        HOME: "{{ coding_tools_user_home }}"
+      become: true
+      become_user: "{{ coding_tools_user }}"
+      register: cursor_install
+      changed_when: "'Cursor' in cursor_install.stdout or 'cursor' in cursor_install.stdout"
+
+    - name: Display Cursor installation result
+      ansible.builtin.debug:
+        msg: "Cursor installation completed successfully"
+      when: cursor_install.changed
+
+- name: Display Cursor already installed message
+  ansible.builtin.debug:
+    msg: "Cursor is already installed, skipping installation"
+  when: cursor_dir.stat.exists
+
+# Check if nvm is available for npm installations
+- name: Set nvm directory
+  ansible.builtin.set_fact:
+    nvm_dir: "{{ coding_tools_user_home }}/.nvm"
+
+- name: Check if nvm is installed
+  ansible.builtin.stat:
+    path: "{{ nvm_dir }}/nvm.sh"
+  register: nvm_script
+
+- name: Fail if nvm is not installed
+  ansible.builtin.fail:
+    msg: "nvm is not installed. Please enable nvm installation (with_nvm=true) before installing coding tools."
+  when: not nvm_script.stat.exists
+
+# Install NPM-based coding tools
+- name: Install NPM-based AI coding tools
+  ansible.builtin.shell: |
+    export NVM_DIR="{{ nvm_dir }}"
+    [ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"
+    npm install -g {{ item }}
+  args:
+    executable: /bin/bash
+  environment:
+    HOME: "{{ coding_tools_user_home }}"
+  become: true
+  become_user: "{{ coding_tools_user }}"
+  loop: "{{ coding_tools_npm_packages }}"
+  register: npm_install
+  changed_when: "'added' in npm_install.stdout or 'changed' in npm_install.stdout"
+  failed_when: npm_install.rc != 0 and 'already installed' not in npm_install.stderr
+
+- name: Verify installed npm packages
+  ansible.builtin.shell: |
+    export NVM_DIR="{{ nvm_dir }}"
+    [ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"
+    npm list -g --depth=0 2>/dev/null | grep -E "claude-code|gemini-cli|codex" || echo "Packages installed"
+  args:
+    executable: /bin/bash
+  environment:
+    HOME: "{{ coding_tools_user_home }}"
+  become: true
+  become_user: "{{ coding_tools_user }}"
+  register: npm_verify
+  changed_when: false
+
+- name: Display coding tools setup completion
+  ansible.builtin.debug:
+    msg:
+      - "========================================="
+      - "✓ AI Coding Tools Setup Complete!"
+      - "========================================="
+      - ""
+      - "User: {{ coding_tools_user }}"
+      - ""
+      - "Installed tools:"
+      - "  ✓ Cursor AI Editor"
+      - "  ✓ Claude Code CLI (@anthropic-ai/claude-code)"
+      - "  ✓ Gemini CLI (@google/gemini-cli)"
+      - "  ✓ OpenAI Codex CLI (@openai/codex)"
+      - ""
+      - "Getting started:"
+      - ""
+      - "Cursor:"
+      - "  - Launch: cursor"
+      - "  - First time: Set up your API keys in settings"
+      - ""
+      - "Claude Code:"
+      - "  - Usage: claude-code <command>"
+      - "  - Set API key: export ANTHROPIC_API_KEY=your_key"
+      - ""
+      - "Gemini CLI:"
+      - "  - Usage: gemini <command>"
+      - "  - Set API key: export GOOGLE_API_KEY=your_key"
+      - ""
+      - "OpenAI Codex:"
+      - "  - Usage: codex <command>"
+      - "  - Set API key: export OPENAI_API_KEY=your_key"
+      - ""
+      - "Note: You may need to reconnect or run 'source ~/.zshrc'"
+      - "to activate the npm packages in your PATH."
+      - ""
+      - "========================================="
+

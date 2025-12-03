@@ -1,0 +1,181 @@
+---
+# roles/nvm/tasks/main.yml
+
+# Installs nvm (Node Version Manager) and npm
+
+# Parameters:
+#
+# nvm_user - the user account to install nvm for
+
+- name: Check that required parameters are provided
+  ansible.builtin.assert:
+    that:
+      - nvm_user is defined
+      - nvm_user | length > 0
+    fail_msg: "The `nvm_user` variable must be set before calling the 'nvm' role."
+    quiet: true
+
+- name: Display nvm setup info
+  ansible.builtin.debug:
+    msg:
+      - "========================================="
+      - "Installing nvm (Node Version Manager)"
+      - "========================================="
+      - "User: {{ nvm_user }}"
+      - "nvm version: {{ nvm_version }}"
+      - "Default Node.js: {{ nvm_default_node_version | default('none') }}"
+      - "========================================="
+
+- name: Install nvm prerequisites (Debian/Ubuntu)
+  ansible.builtin.apt:
+    name:
+      - curl
+      - build-essential
+      - libssl-dev
+    state: present
+    update_cache: true
+  when: ansible_os_family == "Debian"
+
+- name: Install nvm prerequisites (Fedora)
+  ansible.builtin.dnf:
+    name:
+      - curl
+      - '@development-tools'
+      - openssl-devel
+    state: present
+    update_cache: true
+  when: ansible_os_family == "RedHat"
+
+- name: Get user home directory
+  ansible.builtin.shell: "getent passwd {{ nvm_user }} | cut -d: -f6"
+  register: user_home_output
+  changed_when: false
+
+- name: Set nvm directory
+  ansible.builtin.set_fact:
+    nvm_dir: "{{ user_home_output.stdout }}/.nvm"
+
+- name: Check if nvm is already installed
+  ansible.builtin.stat:
+    path: "{{ nvm_dir }}/nvm.sh"
+  register: nvm_script
+
+- name: Display nvm already installed message
+  ansible.builtin.debug:
+    msg: "nvm is already installed, skipping installation"
+  when: nvm_script.stat.exists
+
+- name: Install nvm
+  when: not nvm_script.stat.exists
+  block:
+    - name: Download and install nvm
+      ansible.builtin.shell: |
+        curl -o- {{ nvm_install_url }} | bash
+      environment:
+        HOME: "{{ user_home_output.stdout }}"
+      become: true
+      become_user: "{{ nvm_user }}"
+      register: nvm_install
+      changed_when: "'nvm' in nvm_install.stdout"
+
+    - name: Display nvm installation result
+      ansible.builtin.debug:
+        msg: "nvm installation completed successfully"
+      when: nvm_install.changed
+
+# The nvm install script automatically adds to shell configs
+# We ensure it's properly configured in .zshrc
+
+- name: Ensure nvm is sourced in .zshrc
+  ansible.builtin.blockinfile:
+    path: "{{ user_home_output.stdout }}/.zshrc"
+    marker: "# {mark} ANSIBLE MANAGED BLOCK - nvm"
+    block: |
+      # nvm
+      export NVM_DIR="$HOME/.nvm"
+      [ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"  # This loads nvm
+      [ -s "$NVM_DIR/bash_completion" ] && \. "$NVM_DIR/bash_completion"  # This loads nvm bash_completion
+    create: yes
+    state: present
+  become: true
+  become_user: "{{ nvm_user }}"
+
+- name: Install default Node.js version
+  when: nvm_default_node_version is defined and nvm_default_node_version | length > 0
+  block:
+    - name: Install Node.js via nvm
+      ansible.builtin.shell: |
+        export NVM_DIR="{{ nvm_dir }}"
+        [ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"
+        nvm install {{ nvm_default_node_version }}
+        nvm alias default {{ nvm_default_node_version }}
+        nvm use default
+      args:
+        executable: /bin/bash
+      environment:
+        HOME: "{{ user_home_output.stdout }}"
+      become: true
+      become_user: "{{ nvm_user }}"
+      register: node_install
+      changed_when: "'is already installed' not in node_install.stderr"
+
+    - name: Get installed Node.js version
+      ansible.builtin.shell: |
+        export NVM_DIR="{{ nvm_dir }}"
+        [ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"
+        node --version
+      args:
+        executable: /bin/bash
+      environment:
+        HOME: "{{ user_home_output.stdout }}"
+      become: true
+      become_user: "{{ nvm_user }}"
+      register: node_version_output
+      changed_when: false
+
+    - name: Get installed npm version
+      ansible.builtin.shell: |
+        export NVM_DIR="{{ nvm_dir }}"
+        [ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"
+        npm --version
+      args:
+        executable: /bin/bash
+      environment:
+        HOME: "{{ user_home_output.stdout }}"
+      become: true
+      become_user: "{{ nvm_user }}"
+      register: npm_version_output
+      changed_when: false
+
+- name: Display nvm setup completion
+  ansible.builtin.debug:
+    msg:
+      - "========================================="
+      - "✓ nvm Setup Complete!"
+      - "========================================="
+      - ""
+      - "User: {{ nvm_user }}"
+      - "nvm directory: {{ nvm_dir }}"
+      - "Node.js version: {{ node_version_output.stdout | default('Not installed') }}"
+      - "npm version: {{ npm_version_output.stdout | default('Not installed') }}"
+      - ""
+      - "nvm has been added to:"
+      - "  - .zshrc (if using Zsh)"
+      - "  - .bashrc (if using Bash)"
+      - ""
+      - "To use nvm in your current session:"
+      - "  export NVM_DIR=\"$HOME/.nvm\""
+      - "  [ -s \"$NVM_DIR/nvm.sh\" ] && \\. \"$NVM_DIR/nvm.sh\""
+      - ""
+      - "Or reconnect to activate it automatically."
+      - ""
+      - "Useful Commands:"
+      - "  - List available Node versions: nvm ls-remote"
+      - "  - Install Node version: nvm install <version>"
+      - "  - List installed versions: nvm ls"
+      - "  - Use specific version: nvm use <version>"
+      - "  - Set default version: nvm alias default <version>"
+      - "  - Check current version: node --version"
+      - "  - Install npm package: npm install -g <package>"
+      - ""
+      - "========================================="

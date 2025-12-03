@@ -1,0 +1,13 @@
+---
+# Ansible Galaxy requirements for this playbook
+# Install with: ansible-galaxy collection install -r requirements.yml
+
+collections:
+  # Required for mount module used in scratch role
+  - name: ansible.posix
+    version: ">=1.5.0"
+  
+  # Required for YAML callback in ansible.cfg
+  - name: community.general
+    version: ">=8.0.0"
+

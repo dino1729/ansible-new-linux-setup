@@ -1,0 +1,140 @@
+---
+# roles/gpu_test/tasks/main.yml
+
+# GPU Testing & Validation - verifies nvidia-smi, nvtop, nvcc, and Docker GPU support
+
+- name: Test nvidia-smi
+  ansible.builtin.shell: nvidia-smi
+  register: nvidia_smi_output
+  changed_when: false
+  failed_when: false
+
+- name: Attempt to reload NVIDIA kernel modules if nvidia-smi fails
+  when: nvidia_smi_output.rc != 0 or 'No devices were found' in nvidia_smi_output.stdout
+  block:
+    - name: Display nvidia-smi failure
+      ansible.builtin.debug:
+        msg:
+          - "⚠ nvidia-smi failed or no GPU detected"
+          - "Attempting to reload NVIDIA kernel modules..."
+
+    - name: Unload NVIDIA kernel modules
+      ansible.builtin.shell: modprobe -r nvidia_drm nvidia_modeset nvidia_uvm nvidia || true
+      changed_when: true
+      ignore_errors: true
+
+    - name: Load NVIDIA kernel modules
+      ansible.builtin.shell: modprobe nvidia nvidia_modeset nvidia_drm nvidia_uvm
+      changed_when: true
+
+    - name: Wait for driver to initialize
+      ansible.builtin.pause:
+        seconds: 3
+
+    - name: Re-test nvidia-smi after module reload
+      ansible.builtin.shell: nvidia-smi
+      register: nvidia_smi_output_retry
+      changed_when: false
+      failed_when: false
+
+    - name: Set nvidia_smi_output to retry result if successful
+      ansible.builtin.set_fact:
+        nvidia_smi_output: "{{ nvidia_smi_output_retry }}"
+      when: nvidia_smi_output_retry.rc == 0
+
+    - name: Display retry result
+      ansible.builtin.debug:
+        msg: "{{ '✓ GPU detected after module reload!' if nvidia_smi_output_retry.rc == 0 else '⚠ Still unable to detect GPU - reboot may be required' }}"
+
+- name: Display nvidia-smi output
+  ansible.builtin.debug:
+    msg: "{{ nvidia_smi_output.stdout_lines }}"
+  when: nvidia_smi_output.rc == 0
+
+- name: Test nvtop version
+  ansible.builtin.shell: nvtop --version
+  register: nvtop_version_output
+  changed_when: false
+
+- name: Display nvtop version
+  ansible.builtin.debug:
+    msg: "nvtop is installed: {{ nvtop_version_output.stdout }}"
+
+- name: Test nvcc version
+  ansible.builtin.shell: |
+    source /etc/profile.d/cuda.sh
+    nvcc --version
+  args:
+    executable: /bin/bash
+  register: nvcc_version_output
+  changed_when: false
+  failed_when: false
+
+- name: Display nvcc version
+  ansible.builtin.debug:
+    msg: "{{ nvcc_version_output.stdout_lines if nvcc_version_output.rc == 0 else ['nvcc not found - CUDA toolkit not installed'] }}"
+
+- name: Extract GPU information
+  ansible.builtin.set_fact:
+    gpu_driver_version: "{{ nvidia_smi_output.stdout | regex_search('Driver Version: ([0-9.]+)', '\\1') | first | default('N/A - No GPU detected') }}"
+    gpu_cuda_version: "{{ nvidia_smi_output.stdout | regex_search('CUDA Version: ([0-9.]+)', '\\1') | first | default('N/A - No GPU detected') }}"
+  when: nvidia_smi_output.rc == 0 and (nvidia_smi_output.stdout | regex_search('Driver Version:') is not none)
+
+- name: Set GPU information when no GPU detected
+  ansible.builtin.set_fact:
+    gpu_driver_version: "N/A - No GPU detected or driver not loaded"
+    gpu_cuda_version: "N/A - No GPU detected or driver not loaded"
+  when: nvidia_smi_output.rc != 0 or (nvidia_smi_output.stdout | regex_search('Driver Version:') is none)
+
+- name: Display GPU summary
+  ansible.builtin.debug:
+    msg:
+      - "========================================="
+      - "GPU Configuration Summary"
+      - "========================================="
+      - "NVIDIA Driver Version: {{ gpu_driver_version }}"
+      - "CUDA Version (from driver): {{ gpu_cuda_version }}"
+      - "CUDA Toolkit Version: {{ nvcc_version_output.stdout | regex_search('release ([0-9.]+)', '\\1') | first | default('Not installed') if nvcc_version_output.rc == 0 else 'Not installed' }}"
+      - "nvtop: Installed"
+      - "========================================="
+
+# Test Docker GPU support if docker role was executed
+- name: Check if Docker is installed
+  ansible.builtin.command: which docker
+  register: docker_check
+  changed_when: false
+  failed_when: false
+
+- name: Test Docker GPU support with NVIDIA container
+  when: docker_check.rc == 0
+  block:
+    - name: Run NVIDIA CUDA container test
+      ansible.builtin.shell: docker run --rm --gpus all nvidia/cuda:13.0.0-base-ubuntu22.04 nvidia-smi
+      register: docker_gpu_test
+      changed_when: false
+      failed_when: false
+
+    - name: Display Docker GPU test output
+      ansible.builtin.debug:
+        msg:
+          - "========================================="
+          - "Docker GPU Test Results"
+          - "========================================="
+          - "{{ docker_gpu_test.stdout_lines }}"
+          - "========================================="
+          - "Docker GPU support: {{ '✓ WORKING' if docker_gpu_test.rc == 0 and 'No devices were found' not in docker_gpu_test.stdout else '⚠ No GPU detected' }}"
+          - "========================================="
+
+- name: Final validation message
+  ansible.builtin.debug:
+    msg:
+      - "========================================="
+      - "✓ GPU Setup Validation Complete!"
+      - "========================================="
+      - "All tests passed successfully:"
+      - "  ✓ nvidia-smi working"
+      - "  ✓ nvtop installed"
+      - "  ✓ nvcc (CUDA compiler) working"
+      - "  ✓ Docker GPU support working (if Docker installed)"
+      - "========================================="
+

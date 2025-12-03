@@ -1,0 +1,293 @@
+---
+# roles/nvidia_docker/tasks/main.yml
+
+# Installs Docker Engine (always)
+# Installs NVIDIA Container Toolkit (only when with_driver=true)
+
+# Parameters:
+#
+# docker_user - the user account to configure Docker for
+# with_driver - (global) if true, installs NVIDIA Container Toolkit; if false, standard Docker only
+
+- name: Check that required parameters are provided
+  ansible.builtin.assert:
+    that:
+      - docker_user is defined
+      - docker_user | length > 0
+    fail_msg: "The `docker_user` variable must be set before calling the 'nvidia_docker' role."
+    quiet: true
+
+- name: Install prerequisites for Docker
+  ansible.builtin.apt:
+    name:
+      - apt-transport-https
+      - ca-certificates
+      - curl
+      - gnupg-agent
+      - software-properties-common
+    state: present
+    update_cache: true
+
+- name: Create keyrings directory
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    mode: '0755'
+
+- name: Download Docker GPG key
+  ansible.builtin.get_url:
+    url: "https://download.docker.com/linux/{{ ansible_distribution | lower }}/gpg"
+    dest: /etc/apt/keyrings/docker.asc
+    mode: '0644'
+    timeout: 300
+  retries: 3
+  delay: 10
+  register: docker_gpg_download
+  until: docker_gpg_download is succeeded
+
+- name: Configure Docker apt repo source
+  ansible.builtin.apt_repository:
+    state: present
+    repo: deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/{{ ansible_distribution | lower }} {{ ansible_lsb['codename'] }} stable
+    filename: docker
+
+- name: Apt update cache
+  ansible.builtin.apt:
+    update_cache: true
+
+- name: Install Docker engine with retry
+  ansible.builtin.apt:
+    state: present
+    name:
+      - docker-ce
+      - docker-ce-cli
+      - containerd.io
+  retries: 3
+  delay: 10
+  register: docker_out
+  until: docker_out is succeeded or docker_out.failed
+
+# TEMP Block: print some debug info to root-cause intermittent docker install failures
+- name: Retry Docker install on failure
+  when: docker_out.failed
+  block:
+      # Check docker.service running status the Ansible way.
+      # https://docs.ansible.com/ansible/latest/collections/ansible/builtin/service_facts_module.html
+    - name: Populate service facts
+      ansible.builtin.service_facts:
+
+    - name: Get journalctl logs
+      ansible.builtin.shell: "journalctl -xe"
+      register: journalctl_out
+      changed_when: false
+
+    - name: Get the disk space
+      ansible.builtin.shell: "df -h"
+      register: df_out
+      changed_when: false
+
+    - name: Log debug info
+      ansible.builtin.debug:
+        msg: [
+          "journalctl_out={{ journalctl_out.stdout_lines | to_nice_yaml }}",
+          "{{ ansible_facts.services['docker.service'] | to_nice_yaml }}",
+          "{{ df_out.stdout_lines | to_nice_yaml }}"
+        ]
+
+    - name: Retry the Docker engine installation # Allow this to fail
+      ansible.builtin.apt:
+        state: present
+        name:
+          - docker-ce
+          - docker-ce-cli
+          - containerd.io
+
+# Wait for Docker service to be ready
+- name: Wait for Docker service to be ready
+  ansible.builtin.systemd:
+    name: docker
+    state: started
+  retries: 5
+  delay: 5
+  register: docker_service
+  until: docker_service is succeeded
+
+# NVIDIA Container Toolkit installation (only when NVIDIA driver is enabled)
+# Installation guide: https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html
+- name: Install NVIDIA Container Toolkit
+  when: with_driver | default(true) | bool
+  block:
+    - name: Remove old nvidia-docker GPG key if it exists
+      ansible.builtin.file:
+        path: /usr/share/keyrings/nvidia-container-toolkit.gpg
+        state: absent
+
+    - name: Download nvidia-docker GPG key
+      ansible.builtin.get_url:
+        url: https://nvidia.github.io/libnvidia-container/gpgkey
+        dest: /tmp/nvidia-container-toolkit.asc
+        mode: '0644'
+        timeout: 300
+      retries: 3
+      delay: 10
+      register: nvidia_gpg_download
+      until: nvidia_gpg_download is succeeded
+
+    - name: Dearmor nvidia-docker GPG key
+      ansible.builtin.shell: gpg --dearmor < /tmp/nvidia-container-toolkit.asc > /usr/share/keyrings/nvidia-container-toolkit.gpg
+      args:
+        creates: /usr/share/keyrings/nvidia-container-toolkit.gpg
+
+    # Force the update in order to guarantee that the package repo source reflects the remote repo
+    # Remove old version, if exists. URL location may have changed since initial install.
+    - name: Remove nvidia-docker.list old version of apt repo
+      ansible.builtin.file:
+        path: /etc/apt/sources.list.d/nvidia-docker.list
+        state: absent
+
+    - name: Set Ubuntu version for nvidia-container-toolkit
+      ansible.builtin.set_fact:
+        nvidia_ubuntu_version: "{{ '22.04' if ansible_distribution_version in ['25.10', '24.10', '24.04'] else ansible_distribution_version }}"
+
+    - name: Add nvidia-docker package repo source in APT
+      ansible.builtin.get_url:
+        url: https://nvidia.github.io/libnvidia-container/{{ ansible_distribution | lower }}{{ nvidia_ubuntu_version }}/libnvidia-container.list
+        dest: /etc/apt/sources.list.d/nvidia-container-toolkit.list
+        mode: "0644"
+        timeout: 300
+      retries: 3
+      delay: 10
+      register: nvidia_repo_download
+      until: nvidia_repo_download is succeeded
+
+    - name: Add signed key detail to the repo source file
+      ansible.builtin.replace:
+        path: /etc/apt/sources.list.d/nvidia-container-toolkit.list
+        regexp: "^(#?)deb https://"
+        replace: "\\1deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit.gpg] https://"
+        backup: false   # default
+
+    - name: Apt update cache after repo install
+      ansible.builtin.apt:
+        update_cache: true
+
+    - name: Ensure nvidia-container-toolkit is installed
+      ansible.builtin.apt:
+        state: present
+        name:
+          - nvidia-container-toolkit
+
+- name: Add user to docker & sudo groups
+  ansible.builtin.user:
+    name: "{{ docker_user }}"
+    groups: docker,sudo
+    append: true
+
+- name: Configure NVIDIA runtime and restart docker
+  when: with_driver | default(true) | bool
+  block:
+    - name: Configure nvidia-container-runtime
+      ansible.builtin.command: nvidia-ctk runtime configure --runtime=docker
+      register: nvidia_runtime_config
+      changed_when: nvidia_runtime_config.rc == 0
+
+    - name: Restart docker
+      become: true
+      ansible.builtin.systemd:
+        name: docker
+        state: restarted
+
+- name: Restart docker (non-GPU mode)
+  when: not (with_driver | default(true) | bool)
+  become: true
+  ansible.builtin.systemd:
+    name: docker
+    state: restarted
+
+- name: Create docker activation helper script
+  ansible.builtin.copy:
+    dest: /usr/local/bin/activate-docker
+    mode: '0755'
+    content: |
+      #!/bin/bash
+      # activate-docker - Activate docker group for current user
+      set -e
+      
+      echo "========================================="
+      echo "Docker Group Activation"
+      echo "========================================="
+      echo ""
+      
+      # Check if user is in docker group (active)
+      if groups | grep -q docker; then
+          echo "✓ Docker group already active in this session"
+          echo ""
+          echo "Testing docker access..."
+          if docker ps &>/dev/null; then
+              echo "✓ Docker is working!"
+              exit 0
+          else
+              echo "✗ Docker test failed"
+              exit 1
+          fi
+      fi
+      
+      # Check if user is member of docker group (but not active)
+      if getent group docker | grep -q "$USER"; then
+          echo "✓ You are a member of the docker group"
+          echo "✗ But it's not active in this shell session"
+          echo ""
+          echo "========================================="
+          echo "Activation Methods:"
+          echo "========================================="
+          echo ""
+          echo "Option 1 (Recommended): Log out and log back in"
+          echo "  - Activates all group changes"
+          echo ""
+          echo "Option 2 (Quick): Run in current terminal:"
+          echo "  newgrp docker"
+          echo ""
+          echo "Option 3 (One-time): Prefix commands:"
+          echo "  sg docker -c 'docker ps'"
+          echo ""
+          exit 0
+      else
+          echo "✗ Not a member of docker group"
+          echo ""
+          echo "Run: sudo usermod -aG docker \$USER"
+          echo "Then log out and back in."
+          exit 1
+      fi
+
+- name: Test docker access
+  ansible.builtin.shell: docker ps
+  become: true
+  become_user: "{{ docker_user }}"
+  register: docker_test
+  failed_when: false
+  changed_when: false
+
+- name: Display docker group activation instructions
+  ansible.builtin.debug:
+    msg:
+      - "========================================="
+      - "⚠️  DOCKER GROUP ACTIVATION REQUIRED ⚠️"
+      - "========================================="
+      - "Docker installation complete!"
+      - "You have been added to the docker group."
+      - ""
+      - "{{ '✓ Docker is working!' if docker_test.rc == 0 else '✗ Docker needs group activation' }}"
+      - ""
+      - "If you see 'permission denied' errors:"
+      - ""
+      - "RUNNING LOCALLY? Your current session needs updating:"
+      - "  1. Run: newgrp docker"
+      - "  2. OR log out and log back in"
+      - "  3. OR run: activate-docker (helper script)"
+      - ""
+      - "RUNNING REMOTELY? Simply reconnect via SSH"
+      - ""
+      - "After activation, test with: docker ps"
+      - "========================================="
+  when: docker_test.rc != 0 or ansible_connection == 'local'
+

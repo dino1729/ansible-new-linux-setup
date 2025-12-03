@@ -1,0 +1,206 @@
+---
+# roles/zsh_setup/tasks/main.yml
+
+# Installs and configures Zsh with Oh My Zsh, plugins, and Powerlevel10k theme
+# Based on initsetup.sh script
+
+- name: Check that required parameters are provided
+  ansible.builtin.assert:
+    that:
+      - zsh_user is defined
+      - zsh_user | length > 0
+    fail_msg: "The `zsh_user` variable must be set before calling the 'zsh_setup' role."
+    quiet: true
+
+- name: Install Zsh and prerequisites (Debian/Ubuntu)
+  ansible.builtin.apt:
+    name:
+      - zsh
+      - git
+      - fonts-font-awesome
+    state: present
+    update_cache: false
+  when: ansible_os_family == "Debian"
+
+- name: Install Zsh and prerequisites (Fedora)
+  ansible.builtin.dnf:
+    name:
+      - zsh
+      - git
+      - fontawesome-fonts
+    state: present
+    update_cache: false
+  when: ansible_os_family == "RedHat"
+
+- name: Get user home directory
+  ansible.builtin.shell: "getent passwd {{ zsh_user }} | cut -d: -f6"
+  register: user_home
+  changed_when: false
+
+- name: Set home directory variable
+  ansible.builtin.set_fact:
+    zsh_user_home: "{{ user_home.stdout }}"
+
+- name: Check if Oh My Zsh is already installed
+  ansible.builtin.stat:
+    path: "{{ zsh_user_home }}/.oh-my-zsh"
+  register: ohmyzsh_dir
+
+- name: Backup existing .zshrc if it exists
+  ansible.builtin.copy:
+    src: "{{ zsh_user_home }}/.zshrc"
+    dest: "{{ zsh_user_home }}/.zshrc.backup.{{ ansible_date_time.iso8601_basic_short }}"
+    remote_src: true
+    owner: "{{ zsh_user }}"
+    group: "{{ zsh_user }}"
+    mode: '0644'
+  when: not ohmyzsh_dir.stat.exists
+  failed_when: false
+
+- name: Download Oh My Zsh installer
+  ansible.builtin.get_url:
+    url: https://raw.github.com/ohmyzsh/ohmyzsh/master/tools/install.sh
+    dest: /tmp/ohmyzsh-install.sh
+    mode: '0755'
+    timeout: 300
+  retries: 3
+  delay: 10
+  register: download_ohmyzsh
+  until: download_ohmyzsh is succeeded
+  when: not ohmyzsh_dir.stat.exists
+
+- name: Install Oh My Zsh (unattended)
+  ansible.builtin.shell: sh /tmp/ohmyzsh-install.sh --unattended
+  become: true
+  become_user: "{{ zsh_user }}"
+  environment:
+    HOME: "{{ zsh_user_home }}"
+    SHELL: /bin/zsh
+  when: not ohmyzsh_dir.stat.exists
+
+- name: Set ZSH_CUSTOM path
+  ansible.builtin.set_fact:
+    zsh_custom: "{{ zsh_user_home }}/.oh-my-zsh/custom"
+
+- name: Clone zsh-autosuggestions plugin
+  ansible.builtin.git:
+    repo: https://github.com/zsh-users/zsh-autosuggestions
+    dest: "{{ zsh_custom }}/plugins/zsh-autosuggestions"
+    version: master
+    update: false
+  become: true
+  become_user: "{{ zsh_user }}"
+  retries: 3
+  delay: 10
+  register: git_autosuggestions
+  until: git_autosuggestions is succeeded
+
+- name: Clone zsh-syntax-highlighting plugin
+  ansible.builtin.git:
+    repo: https://github.com/zsh-users/zsh-syntax-highlighting.git
+    dest: "{{ zsh_custom }}/plugins/zsh-syntax-highlighting"
+    version: master
+    update: false
+  become: true
+  become_user: "{{ zsh_user }}"
+  retries: 3
+  delay: 10
+  register: git_syntax
+  until: git_syntax is succeeded
+
+- name: Clone Powerlevel10k theme
+  ansible.builtin.git:
+    repo: https://github.com/romkatv/powerlevel10k.git
+    dest: "{{ zsh_custom }}/themes/powerlevel10k"
+    version: master
+    depth: 1
+    update: false
+  become: true
+  become_user: "{{ zsh_user }}"
+  retries: 3
+  delay: 10
+  register: git_p10k
+  until: git_p10k is succeeded
+
+- name: Ensure .zshrc exists
+  ansible.builtin.file:
+    path: "{{ zsh_user_home }}/.zshrc"
+    state: touch
+    owner: "{{ zsh_user }}"
+    group: "{{ zsh_user }}"
+    mode: '0644'
+    modification_time: preserve
+    access_time: preserve
+
+- name: Configure Oh My Zsh in .zshrc using blockinfile
+  ansible.builtin.blockinfile:
+    path: "{{ zsh_user_home }}/.zshrc"
+    marker: "# {mark} ANSIBLE MANAGED BLOCK - Oh My Zsh Configuration"
+    create: false
+    owner: "{{ zsh_user }}"
+    group: "{{ zsh_user }}"
+    mode: '0644'
+    block: |
+      # Add local bin to PATH
+      export PATH="$HOME/.local/bin:$PATH"
+
+      # Path to your oh-my-zsh installation.
+      export ZSH="$HOME/.oh-my-zsh"
+
+      # Set name of the theme to load
+      ZSH_THEME="powerlevel10k/powerlevel10k"
+
+      # Which plugins would you like to load?
+      plugins=(
+          git
+          zsh-autosuggestions
+          zsh-syntax-highlighting
+      )
+
+      source $ZSH/oh-my-zsh.sh
+
+      # Enable Powerlevel10k instant prompt. Should stay close to the top of ~/.zshrc.
+      # Initialization code that may require console input (password prompts, [y/n]
+      # confirmations, etc.) must go above this block; everything else may go below.
+      if [[ -r "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh" ]]; then
+        source "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh"
+      fi
+
+      # To customize prompt, run `p10k configure` or edit ~/.p10k.zsh.
+      [[ ! -f ~/.p10k.zsh ]] || source ~/.p10k.zsh
+
+      # Custom aliases
+      alias lt='ls -ltra'
+
+- name: Change default shell to zsh
+  ansible.builtin.user:
+    name: "{{ zsh_user }}"
+    shell: /bin/zsh
+
+- name: Clean up Oh My Zsh installer
+  ansible.builtin.file:
+    path: /tmp/ohmyzsh-install.sh
+    state: absent
+
+- name: Display Zsh setup completion message
+  ansible.builtin.debug:
+    msg:
+      - "========================================="
+      - "Zsh Setup Complete!"
+      - "========================================="
+      - "Installed for user: {{ zsh_user }}"
+      - ""
+      - "Features installed:"
+      - "  ✓ Zsh shell with Oh My Zsh framework"
+      - "  ✓ Auto-suggestions plugin"
+      - "  ✓ Syntax highlighting plugin"
+      - "  ✓ Powerlevel10k theme"
+      - "  ✓ Default shell changed to Zsh"
+      - ""
+      - "Next steps:"
+      - "  1. Reconnect to the machine or run: exec zsh"
+      - "  2. Run 'p10k configure' to customize Powerlevel10k theme"
+      - ""
+      - "The default shell is now Zsh!"
+      - "========================================="
+

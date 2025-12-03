@@ -1,0 +1,133 @@
+---
+# roles/cuda/tasks/main.yml
+
+# Installs CUDA 13.0.0 on Ubuntu 25.10
+# Uses official cuda-keyring package method for repository setup
+
+- name: Set target user for CUDA configuration
+  ansible.builtin.set_fact:
+    cuda_target_user: "{{ cuda_user | default(ansible_user_id) }}"
+
+- name: Validate OS requirements for CUDA
+  ansible.builtin.assert:
+    that:
+      - ansible_distribution == "Ubuntu"
+      - ansible_distribution_version is version('24.04', '>=')
+    msg: |
+      This role requires Ubuntu 24.04 or higher.
+      Current: {{ ansible_distribution }} {{ ansible_distribution_version }}
+      To skip: -e skip_os_validation=true
+    quiet: false
+  when: not (skip_os_validation | default(false) | bool)
+
+- name: Check if CUDA toolkit is already installed
+  ansible.builtin.command: dpkg-query -W cuda-toolkit-{{ cuda_package_version }}
+  register: cuda_installed
+  failed_when: cuda_installed.rc > 1
+  changed_when: false
+
+- name: Check if cuda-keyring is already installed
+  ansible.builtin.command: dpkg-query -W cuda-keyring
+  register: keyring_installed
+  failed_when: keyring_installed.rc > 1
+  changed_when: false
+  when: cuda_installed.rc == 1
+
+- name: Download NVIDIA CUDA keyring package
+  ansible.builtin.get_url:
+    url: "{{ cuda_keyring_url }}"
+    dest: "{{ cuda_keyring_path }}"
+    mode: '0644'
+    timeout: 300
+  retries: 3
+  delay: 10
+  register: cuda_download
+  until: cuda_download is succeeded
+  when:
+    - cuda_installed.rc == 1
+    - keyring_installed.rc == 1
+
+- name: Install NVIDIA CUDA keyring package
+  ansible.builtin.apt:
+    deb: "{{ cuda_keyring_path }}"
+    state: present
+  when:
+    - cuda_installed.rc == 1
+    - keyring_installed.rc == 1
+
+- name: Remove cuda-keyring installer file
+  ansible.builtin.file:
+    path: "{{ cuda_keyring_path }}"
+    state: absent
+  when:
+    - cuda_installed.rc == 1
+    - keyring_installed.rc == 1
+
+- name: Update APT cache after adding CUDA repository
+  ansible.builtin.apt:
+    update_cache: true
+  when: cuda_installed.rc == 1
+
+- name: Install CUDA toolkit {{ cuda_version }}
+  ansible.builtin.apt:
+    name: cuda-toolkit-{{ cuda_package_version }}
+    state: present
+    update_cache: false
+  when: cuda_installed.rc == 1
+
+- name: Create CUDA environment configuration file
+  ansible.builtin.copy:
+    dest: /etc/profile.d/cuda.sh
+    mode: '0755'
+    content: |
+      # CUDA environment variables
+      export PATH=/usr/local/cuda-{{ cuda_version_major }}.{{ cuda_version_minor }}/bin${PATH:+:${PATH}}
+      export LD_LIBRARY_PATH=/usr/local/cuda-{{ cuda_version_major }}.{{ cuda_version_minor }}/lib64${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}
+      export CUDA_HOME=/usr/local/cuda-{{ cuda_version_major }}.{{ cuda_version_minor }}
+
+- name: Get user home directory
+  ansible.builtin.shell: "getent passwd {{ cuda_target_user }} | cut -d: -f6"
+  register: user_home_output
+  changed_when: false
+
+- name: Set user home directory variable
+  ansible.builtin.set_fact:
+    cuda_user_home: "{{ user_home_output.stdout }}"
+
+- name: Add CUDA environment to .zshrc
+  ansible.builtin.lineinfile:
+    path: "{{ cuda_user_home }}/.zshrc"
+    line: "source /etc/profile.d/cuda.sh"
+    create: false
+    state: present
+  become: false
+
+- name: Verify CUDA installation with nvcc
+  ansible.builtin.shell: |
+    source /etc/profile.d/cuda.sh
+    nvcc --version
+  args:
+    executable: /bin/bash
+  register: nvcc_version
+  changed_when: false
+  ignore_errors: true
+
+- name: Display CUDA version
+  ansible.builtin.debug:
+    msg:
+      - "========================================="
+      - "✓ CUDA Toolkit {{ cuda_version }} installed successfully!"
+      - "========================================="
+      - "{{ nvcc_version.stdout_lines }}"
+      - ""
+      - "CUDA is available at: /usr/local/cuda-{{ cuda_version_major }}.{{ cuda_version_minor }}"
+      - "Run 'source /etc/profile.d/cuda.sh' or reconnect to use nvcc"
+  when: nvcc_version.rc == 0
+
+- name: Warn if CUDA verification failed
+  ansible.builtin.debug:
+    msg:
+      - "WARNING: CUDA installation completed but nvcc verification failed"
+      - "You may need to reconnect or reboot for PATH updates to take effect"
+  when: nvcc_version.rc != 0
+

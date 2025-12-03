@@ -1,0 +1,222 @@
+---
+# group_vars/all/os_compatibility.yml
+# OS Compatibility Matrix for Linux Development Environment Setup
+
+# This file defines supported OS versions and their compatibility status
+# Used by the init role to provide informative warnings and handle version differences
+
+# Supported Operating Systems
+supported_distributions:
+  ubuntu:
+    description: "Fully tested and primary target platform"
+    package_manager: "apt"
+    tested_versions:
+      - "25.10"
+      - "24.04"
+      - "22.04"
+    min_version: "22.04"
+    recommended_version: "25.10"
+    gpu_support: true
+
+  debian:
+    description: "Supported with apt package manager"
+    package_manager: "apt"
+    tested_versions:
+      - "12"
+      - "11"
+    min_version: "11"
+    recommended_version: "12"
+    gpu_support: true
+
+  fedora:
+    description: "Supported with dnf package manager"
+    package_manager: "dnf"
+    tested_versions:
+      - "41"
+      - "40"
+      - "39"
+    min_version: "39"
+    recommended_version: "41"
+    gpu_support: true
+    notes:
+      - "CUDA support may be limited compared to Ubuntu/Debian"
+      - "Some NVIDIA packages may require additional configuration"
+
+  raspbian:
+    description: "Supported for development tools only"
+    package_manager: "apt"
+    tested_versions:
+      - "latest"
+    min_version: "11"
+    recommended_version: "latest"
+    gpu_support: false
+    notes:
+      - "No NVIDIA GPU support"
+      - "Development tools (zsh, pyenv, nvm, etc.) fully supported"
+
+# Ubuntu-specific settings (for backward compatibility)
+ubuntu_min_version: "22.04"
+ubuntu_tested_version: "25.10"
+
+# CUDA version mappings by OS and version
+cuda_version_matrix:
+  ubuntu:
+    "25.10":
+      cuda_version: "13.0.0"
+      cuda_package_version: "13-0"
+      ubuntu_release: "ubuntu2510"
+    "24.04":
+      cuda_version: "12.6.0"
+      cuda_package_version: "12-6"
+      ubuntu_release: "ubuntu2404"
+    "22.04":
+      cuda_version: "12.6.0"
+      cuda_package_version: "12-6"
+      ubuntu_release: "ubuntu2204"
+
+  debian:
+    "12":
+      cuda_version: "12.6.0"
+      cuda_package_version: "12-6"
+      ubuntu_release: "ubuntu2204"  # Debian 12 uses Ubuntu 22.04 repos
+    "11":
+      cuda_version: "12.6.0"
+      cuda_package_version: "12-6"
+      ubuntu_release: "ubuntu2004"  # Debian 11 uses Ubuntu 20.04 repos
+
+  fedora:
+    default:
+      cuda_version: "12.6.0"
+      cuda_package_version: "12-6"
+      notes: "CUDA on Fedora requires manual configuration"
+
+# Feature compatibility by distribution
+feature_compatibility:
+  zsh_setup:
+    ubuntu: true
+    debian: true
+    fedora: true
+    raspbian: true
+    notes: "Fully supported on all distributions"
+
+  pyenv:
+    ubuntu: true
+    debian: true
+    fedora: true
+    raspbian: true
+    notes: "Build dependencies vary by distribution"
+
+  homebrew:
+    ubuntu: true
+    debian: true
+    fedora: true
+    raspbian: true
+    notes: "User-local installation at ~/.linuxbrew"
+
+  nvm:
+    ubuntu: true
+    debian: true
+    fedora: true
+    raspbian: true
+    notes: "Fully supported on all distributions"
+
+  coding_tools:
+    ubuntu: true
+    debian: true
+    fedora: true
+    raspbian: true
+    notes: "Requires nvm for npm-based tools"
+
+  nvidia_driver:
+    ubuntu: true
+    debian: true
+    fedora: true
+    raspbian: false
+    notes: "Automatically skipped on WSL2 and Raspbian"
+    min_ubuntu_version: "22.04"
+
+  cuda_toolkit:
+    ubuntu: true
+    debian: true
+    fedora: "limited"
+    raspbian: false
+    notes: "Best support on Ubuntu/Debian, limited on Fedora"
+    min_ubuntu_version: "22.04"
+
+  nvidia_docker:
+    ubuntu: true
+    debian: true
+    fedora: true
+    raspbian: false
+    notes: "Docker without GPU support available on Raspbian"
+
+  ollama:
+    ubuntu: true
+    debian: true
+    fedora: true
+    raspbian: true
+    notes: "Requires Docker, may be slower on Raspberry Pi"
+
+# WSL2 specific configurations
+wsl2:
+  detected_by: "microsoft in kernel name"
+  nvidia_driver: false
+  cuda_toolkit: true
+  notes:
+    - "Use Windows host NVIDIA driver"
+    - "CUDA toolkit can be installed in WSL2"
+    - "Do not install NVIDIA driver in WSL2"
+
+# Known issues by distribution
+known_issues:
+  ubuntu:
+    "25.10":
+      issues: []
+    "24.04":
+      issues:
+        - issue: "CUDA 13.0.0 not in official repositories"
+          severity: "medium"
+          workaround: "Use CUDA 12.6.0 instead"
+    "22.04":
+      issues:
+        - issue: "Some newer drivers may require manual installation"
+          severity: "low"
+          workaround: "Use default detected driver"
+
+  debian:
+    "12":
+      issues:
+        - issue: "NVIDIA repository configuration differs from Ubuntu"
+          severity: "low"
+          workaround: "Uses Ubuntu 22.04 repository mappings"
+
+  fedora:
+    default:
+      issues:
+        - issue: "CUDA installation requires additional steps"
+          severity: "medium"
+          workaround: "Limited CUDA support, use Ubuntu for best experience"
+        - issue: "Some NVIDIA packages use RPM Fusion repositories"
+          severity: "low"
+          workaround: "May require manual repository addition"
+
+  raspbian:
+    default:
+      issues:
+        - issue: "No GPU acceleration available"
+          severity: "info"
+          workaround: "GPU roles automatically skipped"
+
+# Validation behavior
+validation_config:
+  # Fail if OS doesn't meet minimum version
+  enforce_minimum: false  # Relaxed for generic use
+
+  # Allow running on untested versions
+  allow_untested: true
+
+  # Show detailed compatibility information
+  show_compatibility_info: true
+
+  # Skip OS validation by default (can be enforced with -e skip_os_validation=false)
+  skip_os_validation: true

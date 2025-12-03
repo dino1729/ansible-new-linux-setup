@@ -1,0 +1,17 @@
+---
+# roles/cuda/defaults/main.yml
+
+# CUDA version to install (13.0.0 released August 2025)
+cuda_version: "13.0.0"
+cuda_version_major: "13"
+cuda_version_minor: "0"
+cuda_package_version: "13-0"
+
+# Ubuntu release - using 24.04 repo for compatibility with 25.10
+# Ubuntu 25.10 is too new, so we use 24.04 repository which is compatible
+ubuntu_release: "ubuntu2404"
+
+# CUDA keyring package URL
+cuda_keyring_url: "https://developer.download.nvidia.com/compute/cuda/repos/{{ ubuntu_release }}/x86_64/cuda-keyring_1.1-1_all.deb"
+cuda_keyring_path: "/tmp/cuda-keyring_1.1-1_all.deb"
+

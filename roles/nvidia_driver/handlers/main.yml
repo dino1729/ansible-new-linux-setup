@@ -1,0 +1,36 @@
+---
+# roles/nvidia_driver/handlers/main.yml
+
+# https://docs.ansible.com/ansible/latest/playbook_guide/playbooks_handlers.html#handlers
+
+- name: Reboot
+  become: true
+  ansible.builtin.reboot:
+    msg: "Reboot initiated by Ansible: user={{ ansible_user_id }} playbook={{ ansible_play_name }} role={{ role_name }}"
+    reboot_timeout: 600 # 600s is the default timeout.
+  listen: nvidia_driver:reboot
+  when: ansible_connection != 'local'
+
+- name: Manual reboot message for local connection
+  become: true
+  ansible.builtin.debug:
+    msg:
+      - "========================================="
+      - "⚠️  MANUAL REBOOT REQUIRED"
+      - "========================================="
+      - "NVIDIA driver has been installed/updated."
+      - "A system reboot is required to load the driver."
+      - ""
+      - "Since you're running with local connection,"
+      - "Ansible cannot automatically reboot this machine."
+      - ""
+      - "Please run: sudo reboot"
+      - ""
+      - "After reboot, re-run the playbook to complete:"
+      - "  - GPU testing"
+      - "  - Docker + NVIDIA Container Toolkit"
+      - "  - CUDA Toolkit installation"
+      - "========================================="
+  listen: nvidia_driver:reboot
+  when: ansible_connection == 'local'
+

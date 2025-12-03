@@ -1,0 +1,12 @@
+---
+# roles/coding_tools/defaults/main.yml
+
+# Cursor installation script URL
+cursor_install_url: "https://cursor.com/install"
+
+# NPM packages to install globally
+coding_tools_npm_packages:
+  - "@anthropic-ai/claude-code"
+  - "@google/gemini-cli"
+  - "@openai/codex"
+
