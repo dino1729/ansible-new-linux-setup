@@ -170,7 +170,7 @@
       [[ ! -f ~/.p10k.zsh ]] || source ~/.p10k.zsh
 
       # Custom aliases
-      alias lt='ls -ltra'
+      alias lt='ls -ltrh'
 
 - name: Change default shell to zsh
   ansible.builtin.user:

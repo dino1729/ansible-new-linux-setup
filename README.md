@@ -58,6 +58,28 @@ All tools are installed to `/home/$USER` (user home directory).
 
 ## Installation Guide
 
+### For Memory-Constrained Systems (Raspberry Pi Zero, etc.)
+
+If you have limited memory (< 512MB) and Ansible itself fails to run, use the standalone shell script instead:
+
+```bash
+# Clone the repository
+git clone <your-repo-url>
+cd ansible-new-linux-setup
+
+# Make the script executable
+chmod +x scripts/minimal-install.sh
+
+# Run the minimal install script (requires sudo)
+sudo ./scripts/minimal-install.sh
+```
+
+**What it installs**: Zsh + Oh My Zsh, pyenv, Homebrew, nvm (no Ansible required)
+
+**Skip the rest of this guide** if you used `minimal-install.sh` - you're done!
+
+---
+
 ### Step 1: Install Ansible
 
 #### Debian/Ubuntu/WSL2
@@ -228,6 +250,16 @@ ansible-playbook main.yml -i "localhost," -c local \
 ./scripts/run-local.sh --minimal
 ```
 
+**Raspberry Pi Zero / Memory-Constrained Systems**
+```bash
+# For systems with limited memory where Ansible itself may fail
+# Direct shell script installation (no Ansible required)
+# Installs: Zsh + Oh My Zsh, pyenv, Homebrew, nvm
+sudo ./scripts/minimal-install.sh
+```
+
+> **Note**: The `minimal-install.sh` script is designed for systems like Raspberry Pi Zero where Ansible itself may consume too much memory. It provides equivalent functionality to the minimal Ansible installation without requiring Ansible to be installed.
+
 ---
 
 ### 🔧 Custom/Advanced Configurations
@@ -275,6 +307,7 @@ ansible-playbook main.yml -i "localhost," -c local \
 | **WSL2 (with GPU)** | `ansible-playbook main.yml -i "localhost," -c local -e "with_driver=false" -K` | Dev tools + Docker + CUDA + Ollama (GPU via Windows) |
 | **WSL2 (no GPU)** | `ansible-playbook main.yml -i "localhost," -c local -e "with_driver=false with_cuda=false" -K` | Dev tools + Docker + Ollama (CPU mode) |
 | **Raspberry Pi** | `ansible-playbook main.yml -i "localhost," -c local -e "with_driver=false with_cuda=false" -K` | Dev tools + Docker + Ollama (CPU mode) |
+| **Raspberry Pi Zero / Low Memory** | `sudo ./scripts/minimal-install.sh` | Dev tools only (no Ansible required) |
 | **Minimal (any system)** | `./scripts/run-local.sh --minimal` | Dev tools only |
 
 ---
