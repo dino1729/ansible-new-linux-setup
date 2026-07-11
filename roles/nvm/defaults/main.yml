@@ -2,10 +2,11 @@
 # roles/nvm/defaults/main.yml
 
 # nvm version to install
-nvm_version: "v0.40.1"
+nvm_version: "v0.40.4"
 
 # nvm installation script URL
 nvm_install_url: "https://raw.githubusercontent.com/nvm-sh/nvm/{{ nvm_version }}/install.sh"
+nvm_install_sha256: "4b7412c49960c7d31e8df72da90c1fb5b8cccb419ac99537b737028d497aba4f"
 
 # Default Node.js version to install (leave empty to skip installing Node.js)
-nvm_default_node_version: "lts/iron"  # LTS version (20.x)
+nvm_default_node_version: "24.18.0"

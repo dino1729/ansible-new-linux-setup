@@ -16,13 +16,17 @@
     quiet: true
 
 - name: Get user home directory
-  ansible.builtin.shell: "getent passwd {{ homebrew_user }} | cut -d: -f6"
-  register: user_home_output
-  changed_when: false
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ homebrew_user }}"
+
+- name: Set Homebrew user home directory
+  ansible.builtin.set_fact:
+    homebrew_user_home: "{{ ansible_facts.getent_passwd[homebrew_user][4] }}"
 
 - name: Set homebrew_prefix to user home directory
   ansible.builtin.set_fact:
-    homebrew_prefix: "{{ user_home_output.stdout }}/.linuxbrew"
+    homebrew_prefix: "{{ homebrew_user_home }}/.linuxbrew"
 
 - name: Display Homebrew setup info
   ansible.builtin.debug:
@@ -89,7 +93,7 @@
       ansible.builtin.git:
         repo: https://github.com/Homebrew/brew
         dest: "{{ homebrew_prefix }}/Homebrew"
-        version: master
+        version: "{{ homebrew_version }}"
         depth: 1
       become: true
       become_user: "{{ homebrew_user }}"
@@ -115,29 +119,39 @@
       become: true
       become_user: "{{ homebrew_user }}"
 
-    - name: Run brew update to complete installation
-      ansible.builtin.shell: "{{ homebrew_prefix }}/bin/brew update --force"
+    - name: Verify pinned Homebrew installation
+      ansible.builtin.command: "{{ homebrew_prefix }}/bin/brew --version"
       environment:
-        HOME: "{{ user_home_output.stdout }}"
+        HOME: "{{ homebrew_user_home }}"
+        HOMEBREW_NO_AUTO_UPDATE: "1"
       become: true
       become_user: "{{ homebrew_user }}"
       register: brew_update
-      changed_when: true
+      changed_when: false
 
     - name: Display Homebrew installation result
       ansible.builtin.debug:
-        msg: 
+        msg:
           - "Homebrew installation completed successfully"
           - "Location: {{ homebrew_prefix }}"
 
+- name: Enforce pinned Homebrew bootstrap checkout
+  ansible.builtin.git:
+    repo: https://github.com/Homebrew/brew
+    dest: "{{ homebrew_prefix }}/Homebrew"
+    version: "{{ homebrew_version }}"
+    update: true
+  become: true
+  become_user: "{{ homebrew_user }}"
+
 - name: Add Homebrew to PATH in .zshrc
   ansible.builtin.blockinfile:
-    path: "{{ user_home_output.stdout }}/.zshrc"
+    path: "{{ homebrew_user_home }}/.zshrc"
     marker: "# {mark} ANSIBLE MANAGED BLOCK - Homebrew"
     block: |
       # Homebrew
       eval "$({{ homebrew_prefix }}/bin/brew shellenv)"
-    create: yes
+    create: true
     state: present
   become: true
   become_user: "{{ homebrew_user }}"

@@ -1,9 +1,7 @@
 ---
 # roles/homebrew/defaults/main.yml
 
-# Homebrew installation script URL
-homebrew_install_url: "https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh"
-
 # Homebrew installation directory (will be set dynamically based on user home)
 # Use ~/.linuxbrew for user-local installation to avoid autofs /home issues
 homebrew_prefix: ""  # Set dynamically in tasks
+homebrew_version: "bc79adb5a1b159934333c32c9cd02dec02c85fb2"

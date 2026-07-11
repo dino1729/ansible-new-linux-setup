@@ -33,13 +33,13 @@
   when: ansible_os_family == "RedHat"
 
 - name: Get user home directory
-  ansible.builtin.shell: "getent passwd {{ zsh_user }} | cut -d: -f6"
-  register: user_home
-  changed_when: false
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ zsh_user }}"
 
 - name: Set home directory variable
   ansible.builtin.set_fact:
-    zsh_user_home: "{{ user_home.stdout }}"
+    zsh_user_home: "{{ ansible_facts.getent_passwd[zsh_user][4] }}"
 
 - name: Check if Oh My Zsh is already installed
   ansible.builtin.stat:
@@ -57,26 +57,14 @@
   when: not ohmyzsh_dir.stat.exists
   failed_when: false
 
-- name: Download Oh My Zsh installer
-  ansible.builtin.get_url:
-    url: https://raw.github.com/ohmyzsh/ohmyzsh/master/tools/install.sh
-    dest: /tmp/ohmyzsh-install.sh
-    mode: '0755'
-    timeout: 300
-  retries: 3
-  delay: 10
-  register: download_ohmyzsh
-  until: download_ohmyzsh is succeeded
-  when: not ohmyzsh_dir.stat.exists
-
-- name: Install Oh My Zsh (unattended)
-  ansible.builtin.shell: sh /tmp/ohmyzsh-install.sh --unattended
+- name: Install pinned Oh My Zsh checkout
+  ansible.builtin.git:
+    repo: https://github.com/ohmyzsh/ohmyzsh.git
+    dest: "{{ zsh_user_home }}/.oh-my-zsh"
+    version: "{{ oh_my_zsh_version }}"
+    update: true
   become: true
   become_user: "{{ zsh_user }}"
-  environment:
-    HOME: "{{ zsh_user_home }}"
-    SHELL: /bin/zsh
-  when: not ohmyzsh_dir.stat.exists
 
 - name: Set ZSH_CUSTOM path
   ansible.builtin.set_fact:
@@ -86,8 +74,8 @@
   ansible.builtin.git:
     repo: https://github.com/zsh-users/zsh-autosuggestions
     dest: "{{ zsh_custom }}/plugins/zsh-autosuggestions"
-    version: master
-    update: false
+    version: "{{ zsh_autosuggestions_version }}"
+    update: true
   become: true
   become_user: "{{ zsh_user }}"
   retries: 3
@@ -99,8 +87,8 @@
   ansible.builtin.git:
     repo: https://github.com/zsh-users/zsh-syntax-highlighting.git
     dest: "{{ zsh_custom }}/plugins/zsh-syntax-highlighting"
-    version: master
-    update: false
+    version: "{{ zsh_syntax_highlighting_version }}"
+    update: true
   become: true
   become_user: "{{ zsh_user }}"
   retries: 3
@@ -112,9 +100,9 @@
   ansible.builtin.git:
     repo: https://github.com/romkatv/powerlevel10k.git
     dest: "{{ zsh_custom }}/themes/powerlevel10k"
-    version: master
+    version: "{{ powerlevel10k_version }}"
     depth: 1
-    update: false
+    update: true
   become: true
   become_user: "{{ zsh_user }}"
   retries: 3
@@ -177,11 +165,6 @@
     name: "{{ zsh_user }}"
     shell: /bin/zsh
 
-- name: Clean up Oh My Zsh installer
-  ansible.builtin.file:
-    path: /tmp/ohmyzsh-install.sh
-    state: absent
-
 - name: Display Zsh setup completion message
   ansible.builtin.debug:
     msg:
@@ -203,4 +186,3 @@
       - ""
       - "The default shell is now Zsh!"
       - "========================================="
-

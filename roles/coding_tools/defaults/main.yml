@@ -3,10 +3,10 @@
 
 # Cursor installation script URL
 cursor_install_url: "https://cursor.com/install"
+cursor_install_sha256: "3dcefacb00a72c4f39958e836e2467ec74476c22d484f1879bd61fc072f72cce"
 
 # NPM packages to install globally
 coding_tools_npm_packages:
-  - "@anthropic-ai/claude-code"
-  - "@google/gemini-cli"
-  - "@openai/codex"
-
+  - "@anthropic-ai/claude-code@2.1.207"
+  - "@google/gemini-cli@0.50.0"
+  - "@openai/codex@0.144.1"

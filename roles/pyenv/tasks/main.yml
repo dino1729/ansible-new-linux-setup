@@ -56,13 +56,17 @@
   when: ansible_os_family == "RedHat"
 
 - name: Get user home directory
-  ansible.builtin.shell: "getent passwd {{ pyenv_user }} | cut -d: -f6"
-  register: user_home
-  changed_when: false
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ pyenv_user }}"
+
+- name: Set pyenv user home directory
+  ansible.builtin.set_fact:
+    pyenv_user_home: "{{ ansible_facts.getent_passwd[pyenv_user][4] }}"
 
 - name: Set pyenv_home variable
   ansible.builtin.set_fact:
-    pyenv_home: "{{ user_home.stdout }}/.pyenv"
+    pyenv_home: "{{ pyenv_user_home }}/.pyenv"
 
 - name: Check if pyenv is already installed
   ansible.builtin.stat:
@@ -73,15 +77,14 @@
   ansible.builtin.git:
     repo: https://github.com/pyenv/pyenv.git
     dest: "{{ pyenv_home }}"
-    version: master
-    update: false
+    version: "{{ pyenv_version }}"
+    update: true
   become: true
   become_user: "{{ pyenv_user }}"
-  when: not pyenv_dir.stat.exists
 
 - name: Add pyenv initialization to .zshrc
   ansible.builtin.blockinfile:
-    path: "{{ user_home.stdout }}/.zshrc"
+    path: "{{ pyenv_user_home }}/.zshrc"
     marker: "# {mark} ANSIBLE MANAGED BLOCK - pyenv"
     block: |
       # pyenv configuration
@@ -101,7 +104,6 @@
     owner: "{{ pyenv_user }}"
     group: "{{ pyenv_user }}"
     recurse: true
-  when: not pyenv_dir.stat.exists
 
 - name: Verify pyenv installation
   ansible.builtin.shell: |
@@ -131,4 +133,3 @@
       - "To see available Python versions:"
       - "  pyenv install --list"
       - "========================================="
-

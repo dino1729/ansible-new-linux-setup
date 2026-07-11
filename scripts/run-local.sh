@@ -18,7 +18,10 @@ BLUE='\033[0;34m'
 NC='\033[0m' # No Color
 
 # Log file
-LOG_FILE="/tmp/linux-dev-setup-$(date +%Y%m%d-%H%M%S).log"
+LOG_FILE="${LOG_FILE:-/tmp/linux-dev-setup-$(date +%Y%m%d-%H%M%S).log}"
+CONTROLLER_HOME="${XDG_DATA_HOME:-$HOME/.local/share}/ansible-new-linux-setup"
+CONTROLLER_VENV="$CONTROLLER_HOME/controller-venv"
+COLLECTIONS_PATH="$CONTROLLER_HOME/collections"
 
 # Cleanup function for trap
 cleanup() {
@@ -166,6 +169,10 @@ log ""
 # Validate environment
 log "${BLUE}Validating environment...${NC}"
 
+if [[ $EUID -eq 0 ]]; then
+    error_exit "Run this script as a regular user; it requests sudo only for privileged tasks."
+fi
+
 # Check sudo access
 if ! sudo -n true 2>/dev/null; then
     log "${YELLOW}⚠${NC}  Sudo access requires password (will prompt later)"
@@ -173,8 +180,8 @@ else
     log "${GREEN}✓${NC} Sudo access available"
 fi
 
-# Check internet connectivity
-if ! ping -c 1 -W 2 8.8.8.8 &> /dev/null; then
+# Check HTTPS connectivity. ICMP is commonly blocked on otherwise healthy networks.
+if ! curl -fsSIL --max-time 10 https://github.com/ &> /dev/null; then
     error_exit "No internet connectivity detected. Please check your network connection."
 fi
 log "${GREEN}✓${NC} Internet connectivity verified"
@@ -205,6 +212,8 @@ log "${GREEN}✓${NC} Sufficient disk space: ${AVAILABLE_SPACE}GB available"
 
 # Detect OS
 if [ -f /etc/os-release ]; then
+    # This file exists on supported Linux targets.
+    # shellcheck disable=SC1091
     source /etc/os-release
     log "${GREEN}✓${NC} OS detected: $ID $VERSION_ID"
 
@@ -232,37 +241,46 @@ fi
 
 log ""
 
-# Check if Ansible is installed
-log "${BLUE}Checking Ansible installation...${NC}"
-if ! command -v ansible-playbook &> /dev/null; then
-    log "${YELLOW}Ansible is not installed. Installing...${NC}"
+# Bootstrap a private, hash-locked Ansible controller instead of modifying the
+# distribution Python installation.
+log "${BLUE}Preparing pinned Ansible controller...${NC}"
+PYTHON_MINOR=$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')
+case "$PYTHON_MINOR" in
+    3.11) CONTROLLER_LOCK="requirements-controller-py311.lock" ;;
+    3.12|3.13|3.14) CONTROLLER_LOCK="requirements-controller-py312.lock" ;;
+    *) error_exit "Python 3.11-3.14 is required; found Python $PYTHON_MINOR" ;;
+esac
 
-    # Detect package manager and install
+if ! python3 -m venv --help &> /dev/null; then
     if command -v apt &> /dev/null; then
-        if ! sudo apt update >> "$LOG_FILE" 2>&1; then
-            error_exit "Failed to update package lists. Check network and apt configuration."
-        fi
-        if ! sudo apt install -y ansible >> "$LOG_FILE" 2>&1; then
-            error_exit "Failed to install Ansible. Check the log file for details."
-        fi
+        {
+            sudo apt update
+            sudo apt install -y python3-venv
+        } >> "$LOG_FILE" 2>&1
     elif command -v dnf &> /dev/null; then
-        if ! sudo dnf install -y ansible >> "$LOG_FILE" 2>&1; then
-            error_exit "Failed to install Ansible. Check the log file for details."
-        fi
+        { sudo dnf install -y python3-libs; } >> "$LOG_FILE" 2>&1
     else
-        error_exit "Could not detect package manager (apt or dnf). Please install Ansible manually."
+        error_exit "Python venv support is missing and no supported package manager was found."
     fi
-
-    log "${GREEN}✓${NC} Ansible installed successfully"
-else
-    ANSIBLE_VERSION=$(ansible-playbook --version | head -n1)
-    log "${GREEN}✓${NC} Ansible already installed: $ANSIBLE_VERSION"
 fi
+
+mkdir -p "$CONTROLLER_HOME" "$COLLECTIONS_PATH"
+if [[ ! -x "$CONTROLLER_VENV/bin/python" ]]; then
+    python3 -m venv "$CONTROLLER_VENV"
+fi
+if ! "$CONTROLLER_VENV/bin/python" -m pip install --require-hashes -r "$CONTROLLER_LOCK" >> "$LOG_FILE" 2>&1; then
+    error_exit "Failed to install the hash-locked Ansible controller."
+fi
+ANSIBLE_PLAYBOOK="$CONTROLLER_VENV/bin/ansible-playbook"
+ANSIBLE_GALAXY="$CONTROLLER_VENV/bin/ansible-galaxy"
+export ANSIBLE_COLLECTIONS_PATH="$COLLECTIONS_PATH"
+ANSIBLE_VERSION=$($ANSIBLE_PLAYBOOK --version | head -n1)
+log "${GREEN}✓${NC} Pinned controller ready: $ANSIBLE_VERSION"
 
 # Install dependencies if requirements.yml exists
 if [ -f "requirements.yml" ]; then
     log "${BLUE}Installing Ansible dependencies...${NC}"
-    if ! ansible-galaxy collection install -r requirements.yml >> "$LOG_FILE" 2>&1; then
+    if ! "$ANSIBLE_GALAXY" collection install -p "$COLLECTIONS_PATH" -r requirements.yml >> "$LOG_FILE" 2>&1; then
         error_exit "Failed to install Ansible dependencies. Check the log file for details."
     fi
     log "${GREEN}✓${NC} Ansible dependencies installed"
@@ -279,7 +297,7 @@ log "${YELLOW}This may take 15-30 minutes depending on your system...${NC}"
 log ""
 
 # Run the playbook with error handling
-if ! ansible-playbook main.yml \
+if ! "$ANSIBLE_PLAYBOOK" main.yml \
     -i "localhost," \
     -c local \
     ${EXTRA_VARS:+-e "$EXTRA_VARS"} \

@@ -47,13 +47,17 @@
   when: ansible_os_family == "RedHat"
 
 - name: Get user home directory
-  ansible.builtin.shell: "getent passwd {{ nvm_user }} | cut -d: -f6"
-  register: user_home_output
-  changed_when: false
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ nvm_user }}"
+
+- name: Set nvm user home directory
+  ansible.builtin.set_fact:
+    nvm_user_home: "{{ ansible_facts.getent_passwd[nvm_user][4] }}"
 
 - name: Set nvm directory
   ansible.builtin.set_fact:
-    nvm_dir: "{{ user_home_output.stdout }}/.nvm"
+    nvm_dir: "{{ nvm_user_home }}/.nvm"
 
 - name: Check if nvm is already installed
   ansible.builtin.stat:
@@ -68,34 +72,54 @@
 - name: Install nvm
   when: not nvm_script.stat.exists
   block:
-    - name: Download and install nvm
-      ansible.builtin.shell: |
-        curl -o- {{ nvm_install_url }} | bash
+    - name: Download verified nvm installer
+      ansible.builtin.get_url:
+        url: "{{ nvm_install_url }}"
+        dest: /tmp/nvm-install.sh
+        checksum: "sha256:{{ nvm_install_sha256 }}"
+        mode: "0755"
+
+    - name: Install pinned nvm release
+      ansible.builtin.command: /tmp/nvm-install.sh
       environment:
-        HOME: "{{ user_home_output.stdout }}"
+        HOME: "{{ nvm_user_home }}"
       become: true
       become_user: "{{ nvm_user }}"
       register: nvm_install
-      changed_when: "'nvm' in nvm_install.stdout"
+      changed_when: true
+
+    - name: Remove nvm installer
+      ansible.builtin.file:
+        path: /tmp/nvm-install.sh
+        state: absent
 
     - name: Display nvm installation result
       ansible.builtin.debug:
         msg: "nvm installation completed successfully"
       when: nvm_install.changed
 
+- name: Enforce pinned nvm checkout
+  ansible.builtin.git:
+    repo: https://github.com/nvm-sh/nvm.git
+    dest: "{{ nvm_dir }}"
+    version: "{{ nvm_version }}"
+    update: true
+  become: true
+  become_user: "{{ nvm_user }}"
+
 # The nvm install script automatically adds to shell configs
 # We ensure it's properly configured in .zshrc
 
 - name: Ensure nvm is sourced in .zshrc
   ansible.builtin.blockinfile:
-    path: "{{ user_home_output.stdout }}/.zshrc"
+    path: "{{ nvm_user_home }}/.zshrc"
     marker: "# {mark} ANSIBLE MANAGED BLOCK - nvm"
     block: |
       # nvm
       export NVM_DIR="$HOME/.nvm"
       [ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"  # This loads nvm
       [ -s "$NVM_DIR/bash_completion" ] && \. "$NVM_DIR/bash_completion"  # This loads nvm bash_completion
-    create: yes
+    create: true
     state: present
   become: true
   become_user: "{{ nvm_user }}"
@@ -113,7 +137,7 @@
       args:
         executable: /bin/bash
       environment:
-        HOME: "{{ user_home_output.stdout }}"
+        HOME: "{{ nvm_user_home }}"
       become: true
       become_user: "{{ nvm_user }}"
       register: node_install
@@ -127,7 +151,7 @@
       args:
         executable: /bin/bash
       environment:
-        HOME: "{{ user_home_output.stdout }}"
+        HOME: "{{ nvm_user_home }}"
       become: true
       become_user: "{{ nvm_user }}"
       register: node_version_output
@@ -141,7 +165,7 @@
       args:
         executable: /bin/bash
       environment:
-        HOME: "{{ user_home_output.stdout }}"
+        HOME: "{{ nvm_user_home }}"
       become: true
       become_user: "{{ nvm_user }}"
       register: npm_version_output

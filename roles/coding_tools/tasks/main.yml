@@ -30,13 +30,13 @@
       - "========================================="
 
 - name: Get user home directory
-  ansible.builtin.shell: "getent passwd {{ coding_tools_user }} | cut -d: -f6"
-  register: user_home_output
-  changed_when: false
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ coding_tools_user }}"
 
 - name: Set user home directory variable
   ansible.builtin.set_fact:
-    coding_tools_user_home: "{{ user_home_output.stdout }}"
+    coding_tools_user_home: "{{ ansible_facts.getent_passwd[coding_tools_user][4] }}"
 
 # Install Cursor AI Editor
 - name: Check if Cursor is already installed
@@ -47,15 +47,26 @@
 - name: Install Cursor AI Editor
   when: not cursor_dir.stat.exists
   block:
-    - name: Download and install Cursor
-      ansible.builtin.shell: |
-        curl {{ cursor_install_url }} -fsS | bash
+    - name: Download verified Cursor installer
+      ansible.builtin.get_url:
+        url: "{{ cursor_install_url }}"
+        dest: /tmp/cursor-install.sh
+        checksum: "sha256:{{ cursor_install_sha256 }}"
+        mode: "0755"
+
+    - name: Install checksum-pinned Cursor build
+      ansible.builtin.command: /tmp/cursor-install.sh
       environment:
         HOME: "{{ coding_tools_user_home }}"
       become: true
       become_user: "{{ coding_tools_user }}"
       register: cursor_install
-      changed_when: "'Cursor' in cursor_install.stdout or 'cursor' in cursor_install.stdout"
+      changed_when: true
+
+    - name: Remove Cursor installer
+      ansible.builtin.file:
+        path: /tmp/cursor-install.sh
+        state: absent
 
     - name: Display Cursor installation result
       ansible.builtin.debug:
@@ -150,4 +161,3 @@
       - "to activate the npm packages in your PATH."
       - ""
       - "========================================="
-
