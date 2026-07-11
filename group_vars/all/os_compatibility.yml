@@ -1,222 +1,100 @@
 ---
-# group_vars/all/os_compatibility.yml
-# OS Compatibility Matrix for Linux Development Environment Setup
+# Authoritative platform and version policy. Keep documentation and CI fixtures
+# synchronized with this file.
 
-# This file defines supported OS versions and their compatibility status
-# Used by the init role to provide informative warnings and handle version differences
-
-# Supported Operating Systems
 supported_distributions:
   ubuntu:
-    description: "Fully tested and primary target platform"
-    package_manager: "apt"
-    tested_versions:
-      - "25.10"
-      - "24.04"
-      - "22.04"
-    min_version: "22.04"
-    recommended_version: "25.10"
-    gpu_support: true
-
+    tested_versions: ["26.04", "24.04"]
+    architectures: ["x86_64", "aarch64"]
+    package_manager: apt
+    gpu_driver: true
+    cuda: true
+    docker: true
+    ollama: true
   debian:
-    description: "Supported with apt package manager"
-    package_manager: "apt"
-    tested_versions:
-      - "12"
-      - "11"
-    min_version: "11"
-    recommended_version: "12"
-    gpu_support: true
-
+    tested_versions: ["13", "12"]
+    architectures: ["x86_64", "aarch64"]
+    package_manager: apt
+    gpu_driver: true
+    cuda: true
+    docker: true
+    ollama: true
   fedora:
-    description: "Supported with dnf package manager"
-    package_manager: "dnf"
-    tested_versions:
-      - "41"
-      - "40"
-      - "39"
-    min_version: "39"
-    recommended_version: "41"
-    gpu_support: true
-    notes:
-      - "CUDA support may be limited compared to Ubuntu/Debian"
-      - "Some NVIDIA packages may require additional configuration"
-
+    tested_versions: ["44"]
+    architectures: ["x86_64", "aarch64"]
+    package_manager: dnf
+    gpu_driver: true
+    cuda: true
+    docker: true
+    ollama: true
   raspbian:
-    description: "Supported for development tools only"
-    package_manager: "apt"
-    tested_versions:
-      - "latest"
-    min_version: "11"
-    recommended_version: "latest"
-    gpu_support: false
-    notes:
-      - "No NVIDIA GPU support"
-      - "Development tools (zsh, pyenv, nvm, etc.) fully supported"
+    # Raspberry Pi OS is supported only in its 64-bit Debian-based form.
+    tested_versions: ["13", "12"]
+    architectures: ["aarch64", "arm64"]
+    package_manager: apt
+    gpu_driver: false
+    cuda: false
+    docker: true
+    ollama: true
 
-# Ubuntu-specific settings (for backward compatibility)
-ubuntu_min_version: "22.04"
-ubuntu_tested_version: "25.10"
+# Validation is enforced unless a caller deliberately opts into best-effort
+# core-tool installation. Privileged feature gates remain enforced regardless.
+skip_os_validation: false
+show_compatibility_info: true
 
-# CUDA version mappings by OS and version
-cuda_version_matrix:
+# Reproducible tool defaults. An override for a downloaded artifact must also
+# provide the corresponding checksum/digest override.
+ansible_core_python311_version: "2.19.11"
+ansible_core_python312_version: "2.21.1"
+docker_engine_version: "29.6.1"
+docker_gpg_sha256:
+  ubuntu: "1500c1f56fa9e26b9b8f42452a553675796ade0807cdce11975eb98170b3a570"
+  debian: "1500c1f56fa9e26b9b8f42452a553675796ade0807cdce11975eb98170b3a570"
+  fedora: "e6c650e0700b1bf4868b693b30761b926844befc8a0acb7ac0dd9b1faf1b7423"
+nvidia_container_toolkit_gpg_sha256: "c880576d6cf75a48e5027a871bac70fd0421ab07d2b55f30877b21f1c87959c9"
+nvidia_driver_branch: "580"
+nvidia_kernel_module_flavor: "open"
+cuda_version: "13.3.0"
+cuda_version_major: "13"
+cuda_version_minor: "3"
+cuda_package_version: "13-3"
+nvidia_repository_ids:
   ubuntu:
-    "25.10":
-      cuda_version: "13.0.0"
-      cuda_package_version: "13-0"
-      ubuntu_release: "ubuntu2510"
-    "24.04":
-      cuda_version: "12.6.0"
-      cuda_package_version: "12-6"
-      ubuntu_release: "ubuntu2404"
-    "22.04":
-      cuda_version: "12.6.0"
-      cuda_package_version: "12-6"
-      ubuntu_release: "ubuntu2204"
-
+    "26.04": ubuntu2604
+    "24.04": ubuntu2404
   debian:
-    "12":
-      cuda_version: "12.6.0"
-      cuda_package_version: "12-6"
-      ubuntu_release: "ubuntu2204"  # Debian 12 uses Ubuntu 22.04 repos
-    "11":
-      cuda_version: "12.6.0"
-      cuda_package_version: "12-6"
-      ubuntu_release: "ubuntu2004"  # Debian 11 uses Ubuntu 20.04 repos
-
+    "13": debian13
+    "12": debian12
   fedora:
-    default:
-      cuda_version: "12.6.0"
-      cuda_package_version: "12-6"
-      notes: "CUDA on Fedora requires manual configuration"
+    "44": fedora44
+nvidia_keyring_sha256:
+  ubuntu2604: "f7f474b5f6a4adf987aa587920df00e713285958ef6a913dda1945a544a3099e"
+  ubuntu2404: "d2a6b11c096396d868758b86dab1823b25e14d70333f1dfa74da5ddaf6a06dba"
+  debian13: "d0d4ef986a44400f9db33c600ef33a985175e7cc63d805a10e1839c7a1e78f5f"
+  debian12: "e7f219eab6fe4819cdb5c15b98233dc3420302d9c00883219cd3d896857cf48d"
+nvidia_fedora_repo_sha256: "e1fdc2735f1d899e12be5bc8b6d1882b55053afc7a87d07dc6af982e730bf0dd"
 
-# Feature compatibility by distribution
-feature_compatibility:
-  zsh_setup:
-    ubuntu: true
-    debian: true
-    fedora: true
-    raspbian: true
-    notes: "Fully supported on all distributions"
+ollama_version: "0.30.10"
+ollama_install_script_url: "https://github.com/ollama/ollama/releases/download/v{{ ollama_version }}/install.sh"
+ollama_install_script_sha256: "25f64b810b947145095956533e1bdf56eacea2673c55a7e586be4515fc882c9f"
+openwebui_version: "v0.10.1"
+openwebui_image_digest: "sha256:080a25a7cfc995ad64013a3827a54e681d4a4d70e5a5f79c1209206aefe13265"
+openwebui_docker_image: "ghcr.io/open-webui/open-webui@{{ openwebui_image_digest }}"
 
-  pyenv:
-    ubuntu: true
-    debian: true
-    fedora: true
-    raspbian: true
-    notes: "Build dependencies vary by distribution"
+nvm_version: "v0.40.4"
+nvm_install_sha256: "4b7412c49960c7d31e8df72da90c1fb5b8cccb419ac99537b737028d497aba4f"
+nvm_default_node_version: "24.18.0"
+pyenv_version: "v2.6.27"
 
-  homebrew:
-    ubuntu: true
-    debian: true
-    fedora: true
-    raspbian: true
-    notes: "User-local installation at ~/.linuxbrew"
+oh_my_zsh_version: "677a4592b18c08ddea737f8aca70bac0e9fc9313"
+zsh_autosuggestions_version: "85919cd1ffa7d2d5412f6d3fe437ebdbeeec4fc5"
+zsh_syntax_highlighting_version: "1d85c692615a25fe2293bdd44b34c217d5d2bf04"
+powerlevel10k_version: "9253fb1c5034410c43a0c681ff8294181c54016c"
+homebrew_version: "bc79adb5a1b159934333c32c9cd02dec02c85fb2"
 
-  nvm:
-    ubuntu: true
-    debian: true
-    fedora: true
-    raspbian: true
-    notes: "Fully supported on all distributions"
-
-  coding_tools:
-    ubuntu: true
-    debian: true
-    fedora: true
-    raspbian: true
-    notes: "Requires nvm for npm-based tools"
-
-  nvidia_driver:
-    ubuntu: true
-    debian: true
-    fedora: true
-    raspbian: false
-    notes: "Automatically skipped on WSL2 and Raspbian"
-    min_ubuntu_version: "22.04"
-
-  cuda_toolkit:
-    ubuntu: true
-    debian: true
-    fedora: "limited"
-    raspbian: false
-    notes: "Best support on Ubuntu/Debian, limited on Fedora"
-    min_ubuntu_version: "22.04"
-
-  nvidia_docker:
-    ubuntu: true
-    debian: true
-    fedora: true
-    raspbian: false
-    notes: "Docker without GPU support available on Raspbian"
-
-  ollama:
-    ubuntu: true
-    debian: true
-    fedora: true
-    raspbian: true
-    notes: "Requires Docker, may be slower on Raspberry Pi"
-
-# WSL2 specific configurations
-wsl2:
-  detected_by: "microsoft in kernel name"
-  nvidia_driver: false
-  cuda_toolkit: true
-  notes:
-    - "Use Windows host NVIDIA driver"
-    - "CUDA toolkit can be installed in WSL2"
-    - "Do not install NVIDIA driver in WSL2"
-
-# Known issues by distribution
-known_issues:
-  ubuntu:
-    "25.10":
-      issues: []
-    "24.04":
-      issues:
-        - issue: "CUDA 13.0.0 not in official repositories"
-          severity: "medium"
-          workaround: "Use CUDA 12.6.0 instead"
-    "22.04":
-      issues:
-        - issue: "Some newer drivers may require manual installation"
-          severity: "low"
-          workaround: "Use default detected driver"
-
-  debian:
-    "12":
-      issues:
-        - issue: "NVIDIA repository configuration differs from Ubuntu"
-          severity: "low"
-          workaround: "Uses Ubuntu 22.04 repository mappings"
-
-  fedora:
-    default:
-      issues:
-        - issue: "CUDA installation requires additional steps"
-          severity: "medium"
-          workaround: "Limited CUDA support, use Ubuntu for best experience"
-        - issue: "Some NVIDIA packages use RPM Fusion repositories"
-          severity: "low"
-          workaround: "May require manual repository addition"
-
-  raspbian:
-    default:
-      issues:
-        - issue: "No GPU acceleration available"
-          severity: "info"
-          workaround: "GPU roles automatically skipped"
-
-# Validation behavior
-validation_config:
-  # Fail if OS doesn't meet minimum version
-  enforce_minimum: false  # Relaxed for generic use
-
-  # Allow running on untested versions
-  allow_untested: true
-
-  # Show detailed compatibility information
-  show_compatibility_info: true
-
-  # Skip OS validation by default (can be enforced with -e skip_os_validation=false)
-  skip_os_validation: true
+cursor_install_url: "https://cursor.com/install"
+cursor_install_sha256: "3dcefacb00a72c4f39958e836e2467ec74476c22d484f1879bd61fc072f72cce"
+coding_tools_npm_packages:
+  - "@anthropic-ai/claude-code@2.1.207"
+  - "@google/gemini-cli@0.50.0"
+  - "@openai/codex@0.144.1"

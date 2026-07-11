@@ -1,21 +1,3 @@
 ---
-# roles/init/defaults/main.yml
-# Default variables for the init role
-
-# Supported Ubuntu versions
-ubuntu_min_version: "24.04"
-ubuntu_tested_version: "25.10"
-
-# OS validation behavior
-# Skip OS validation by default to allow basic tools installation on any Ubuntu version
-# Basic tools (zsh, pyenv, nvm, homebrew) don't require specific Ubuntu versions
-# NVIDIA/CUDA specific roles still have their own validation
-skip_os_validation: true
-os_validation_warning_only: false
-
-# When true, shows warning but continues execution on untested versions
-allow_untested_versions: true
-
-# Display compatibility information during init
+skip_os_validation: false
 show_compatibility_info: true
-

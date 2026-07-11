@@ -1,343 +1,115 @@
 ---
-# roles/nvidia_driver/tasks/main.yml
-
-# Installs latest NVIDIA GPU driver
-
-- name: Check if running in WSL2
-  ansible.builtin.set_fact:
-    is_wsl: "{{ 'microsoft' in ansible_kernel | lower or 'WSL' in ansible_kernel }}"
-
-- name: Skip NVIDIA driver installation on WSL2
-  ansible.builtin.debug:
-    msg:
-      - "========================================="
-      - "Skipping NVIDIA Driver Installation"
-      - "========================================="
-      - "WSL2 detected. Use Windows host NVIDIA driver instead."
-      - ""
-      - "To install CUDA toolkit without driver:"
-      - "  Run with: -e with_driver=false -e with_cuda=true"
-      - "========================================="
-  when: is_wsl | bool
-
-- name: End play if WSL2 detected
-  ansible.builtin.meta: end_host
-  when: is_wsl | bool
-
-- name: Skip NVIDIA driver installation on Raspbian
-  ansible.builtin.debug:
-    msg:
-      - "========================================="
-      - "Skipping NVIDIA Driver Installation"
-      - "========================================="
-      - "Raspberry Pi detected. No NVIDIA GPU support."
-      - "========================================="
-  when: ansible_distribution == "Raspbian"
-
-- name: End play if Raspbian detected
-  ansible.builtin.meta: end_host
-  when: ansible_distribution == "Raspbian"
-
-- name: Validate OS requirements for NVIDIA driver
+- name: Validate NVIDIA driver role inputs
   ansible.builtin.assert:
     that:
-      - ansible_distribution in ["Ubuntu", "Debian", "Fedora"]
-      - (ansible_distribution == "Ubuntu" and ansible_distribution_version is version('24.04', '>=')) or
-        (ansible_distribution == "Debian") or
-        (ansible_distribution == "Fedora")
-    msg: |
-      This role requires Ubuntu 24.04+, Debian 11+, or Fedora 39+.
-      Current: {{ ansible_distribution }} {{ ansible_distribution_version }}
-      To skip: -e skip_os_validation=true
-    quiet: false
-  when: not (skip_os_validation | default(false) | bool)
+      - effective_with_driver | bool
+      - driver_capable | bool
+      - nvidia_gpu_present | bool
+      - nvidia_kernel_module_flavor in ['open', 'proprietary']
+    fail_msg: "NVIDIA driver installation was invoked for an incompatible host or flavor."
+    quiet: true
 
-# Wait for APT locks to clear before proceeding
-- name: Wait for APT locks to clear
-  ansible.builtin.shell: |
-    timeout=300
-    elapsed=0
-    while fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1; do
-      if [ $elapsed -ge $timeout ]; then
-        echo "Timeout waiting for APT lock"
-        exit 1
-      fi
-      echo "Waiting for APT lock to clear..."
-      sleep 5
-      elapsed=$((elapsed + 5))
-    done
-  changed_when: false
-  register: apt_lock_wait
-  failed_when: apt_lock_wait.rc != 0
+- name: Select NVIDIA repository identifier
+  ansible.builtin.set_fact:
+    nvidia_repository_id: >-
+      {{ nvidia_repository_ids[platform_key][platform_version] }}
 
-# Machine type 1u1g-milan(with golden volume) cannot boot from latest kernel
-# Please comment out apt upgrade for specific machine types if needed
-# Ref: https://nvbugswb.nvidia.com/NvBugs5/SWBug.aspx?bugid=4666816&cmtNo=
-- name: Update and upgrade APT packages
-  ansible.builtin.apt:
-    upgrade: true         # This is to get the latest security fixes in.
-    update_cache: true
-    state: present # default
-    install_recommends: false
-    force_apt_get: true   # Suppress aptitude warning from apt module
-  ignore_errors: true
-  register: apt_out
-  retries: 3
-  delay: 10
-  until: apt_out is succeeded or apt_out.failed
-
-- name: Handle apt upgrade failures with dpkg reconfiguration
-  when: apt_out.failed
+- name: Configure NVIDIA APT repository
+  when: ansible_os_family == "Debian"
   block:
-    # https://manpages.debian.org/jessie/debconf-doc/debconf.conf.5.en.html
-    # Workaround for certain systems with dpkg configuration issues
-    - name: Delete dpkg config
-      ansible.builtin.file:
-        path: /var/cache/debconf/config.dat
-        state: absent
-
-    - name: Reconfigure dpkg
-      ansible.builtin.shell: dpkg --configure -a
-      register: dpkg_cfg_out
-      changed_when: dpkg_cfg_out.rc == 0
-
-    - name: Retry update and upgrade APT packages
+    - name: Install NVIDIA driver prerequisites
       ansible.builtin.apt:
-        upgrade: true
-        update_cache: true
+        name:
+          - "linux-headers-{{ ansible_kernel }}"
+          - ca-certificates
+          - gnupg
         state: present
-        install_recommends: false
-        force_apt_get: true
+        update_cache: true
+      register: nvidia_apt_prerequisites
       retries: 3
       delay: 10
-      until: apt_out.rc == 0
+      until: nvidia_apt_prerequisites is succeeded
 
-# Detect GPU architecture to determine if open kernel modules are required
-# Use broader matching to catch all NVIDIA devices (VGA, 3D, Display controllers)
-- name: Detect GPU information
-  ansible.builtin.shell: lspci -nn | grep -i nvidia | grep -iE "vga|3d|display" | head -1
-  register: gpu_info
-  changed_when: false
-  ignore_errors: true
+    - name: Download verified NVIDIA repository keyring
+      ansible.builtin.get_url:
+        url: "https://developer.download.nvidia.com/compute/cuda/repos/{{ nvidia_repository_id }}/x86_64/cuda-keyring_1.1-1_all.deb"
+        dest: /tmp/cuda-keyring_1.1-1_all.deb
+        checksum: "sha256:{{ nvidia_keyring_sha256[nvidia_repository_id] }}"
+        mode: "0644"
+        timeout: 300
 
-- name: Extract GPU PCI ID
-  ansible.builtin.set_fact:
-    gpu_pci_id: "{{ gpu_info.stdout | regex_search('\\[([0-9a-f]{4}):([0-9a-f]{4})\\]', '\\1', '\\2') }}"
-  when: gpu_info.rc == 0 and gpu_info.stdout != ""
+    - name: Install NVIDIA repository keyring
+      ansible.builtin.apt:
+        deb: /tmp/cuda-keyring_1.1-1_all.deb
+        state: present
 
-- name: Determine if open kernel modules are required
-  ansible.builtin.set_fact:
-    # Blackwell GPUs (RTX 50-series and newer professional cards) require open kernel modules
-    # PCI IDs: 10de:2c* (Blackwell), 10de:28* (Ada Lovelace - optional but recommended)
-    # For simplicity, we check if the GPU name contains "Blackwell" or specific model patterns
-    requires_open_driver: "{{ 'blackwell' in (gpu_info.stdout | lower) or 
-                               'rtx pro 4500' in (gpu_info.stdout | lower) or
-                               'rtx pro 5000' in (gpu_info.stdout | lower) or
-                               'rtx 50' in (gpu_info.stdout | lower) }}"
-  when: 
-    - force_open_driver is not defined or force_open_driver == ""
-    - gpu_info.rc == 0 
-    - gpu_info.stdout != ""
+    - name: Remove NVIDIA repository keyring installer
+      ansible.builtin.file:
+        path: /tmp/cuda-keyring_1.1-1_all.deb
+        state: absent
 
-- name: Override with force_open_driver if set
-  ansible.builtin.set_fact:
-    requires_open_driver: "{{ force_open_driver | bool }}"
-  when: force_open_driver is defined and force_open_driver != ""
+    - name: Pin NVIDIA driver branch
+      ansible.builtin.apt:
+        name: "nvidia-driver-pinning-{{ nvidia_driver_branch }}"
+        state: present
+        update_cache: true
 
-- name: Set default for requires_open_driver if not detected
-  ansible.builtin.set_fact:
-    requires_open_driver: false
-  when: requires_open_driver is not defined
+    - name: Install NVIDIA driver and nvtop
+      ansible.builtin.apt:
+        name:
+          - "{{ 'nvidia-open' if nvidia_kernel_module_flavor == 'open' else 'cuda-drivers' }}"
+          - nvtop
+        state: present
+      register: nvidia_driver_install
+      retries: 3
+      delay: 10
+      until: nvidia_driver_install is succeeded
+      notify: nvidia_driver:reboot
 
-# Auto-detect the latest NVIDIA driver if not explicitly provided
-- name: Detect latest NVIDIA driver version
-  when: nvidia_driver_name == "" or nvidia_driver_name is not defined
+- name: Configure NVIDIA DNF repository
+  when: ansible_os_family == "RedHat"
   block:
-    - name: Get available NVIDIA drivers (open kernel modules)
-      ansible.builtin.shell: |
-        apt-cache search nvidia | grep -P '^nvidia-driver-[0-9]+-open\s' | awk '{print $1}' | sort -V | tail -1
-      register: detected_driver_open
-      changed_when: false
-      when: requires_open_driver | bool
+    - name: Install NVIDIA driver prerequisites on Fedora
+      ansible.builtin.dnf:
+        name:
+          - kernel-devel-matched
+          - kernel-headers
+          - dnf-plugins-core
+        state: present
+        update_cache: true
 
-    - name: Get available NVIDIA drivers (proprietary)
-      ansible.builtin.shell: |
-        apt-cache search nvidia | grep -P '^nvidia-driver-[0-9]+\s' | awk '{print $1}' | sort -V | tail -1
-      register: detected_driver_proprietary
-      changed_when: false
-      when: not (requires_open_driver | bool)
+    - name: Install verified NVIDIA Fedora repository
+      ansible.builtin.get_url:
+        url: "https://developer.download.nvidia.com/compute/cuda/repos/{{ nvidia_repository_id }}/x86_64/cuda-{{ nvidia_repository_id }}.repo"
+        dest: "/etc/yum.repos.d/cuda-{{ nvidia_repository_id }}.repo"
+        checksum: "sha256:{{ nvidia_fedora_repo_sha256 }}"
+        mode: "0644"
+        timeout: 300
 
-    - name: Set nvidia_driver_name to detected version (open)
-      ansible.builtin.set_fact:
-        nvidia_driver_name: "{{ detected_driver_open.stdout }}"
-      when: requires_open_driver | bool
+    - name: Pin NVIDIA driver branch on Fedora
+      ansible.builtin.command:
+        argv:
+          - dnf
+          - versionlock
+          - add
+          - "*nvidia*{{ nvidia_driver_branch }}*"
+      register: nvidia_versionlock
+      changed_when: "'Adding versionlock' in nvidia_versionlock.stdout"
 
-    - name: Set nvidia_driver_name to detected version (proprietary)
-      ansible.builtin.set_fact:
-        nvidia_driver_name: "{{ detected_driver_proprietary.stdout }}"
-      when: not (requires_open_driver | bool)
+    - name: Install NVIDIA driver and nvtop on Fedora
+      ansible.builtin.dnf:
+        name:
+          - "{{ 'nvidia-open' if nvidia_kernel_module_flavor == 'open' else 'cuda-drivers' }}"
+          - nvtop
+        state: present
+      register: nvidia_driver_install
+      notify: nvidia_driver:reboot
 
-    - name: Display detected driver
-      ansible.builtin.debug:
-        msg: 
-          - "Auto-detected latest NVIDIA driver: {{ nvidia_driver_name }}"
-          - "GPU: {{ gpu_info.stdout | default('Unknown') }}"
-          - "Requires open kernel modules: {{ requires_open_driver }}"
+- name: Record NVIDIA driver reboot requirement
+  ansible.builtin.set_fact:
+    nvidia_driver_reboot_required: "{{ nvidia_driver_install.changed | bool }}"
+    component_driver_status: >-
+      {{ 'installed; reboot required' if nvidia_driver_install.changed else 'installed' }}
 
-# Peek at the installed NVIDIA driver version for troubleshooting purposes.
-- name: Check the installed NVIDIA graphics driver version
-  block:
-  - name: Get the installed NVIDIA driver version
-    ansible.builtin.shell: nvidia-smi
-    register: nvidia_smi_out
-    changed_when: false
-    ignore_errors: true
-
-  - name: Set driver version variables
-    ansible.builtin.set_fact:
-      nvidia_driver_new_version: "{{ nvidia_driver_name | regex_search('[0-9]+') }}"
-      nvidia_driver_installed_version: ""
-
-  - name: Set installed driver version variable
-    ansible.builtin.set_fact:
-      nvidia_driver_installed_version: "{{ nvidia_smi_out.stdout | regex_search('Driver Version: (\\d*\\.\\d*\\.\\d*)', '\\1', multiline=True) | first }}"
-    when: 
-      - nvidia_smi_out.rc == 0
-      - nvidia_smi_out.stdout | regex_search('Driver Version:') is not none
-
-  - name: Log debug info
-    ansible.builtin.debug:
-      msg: [
-        "nvidia_driver_name={{ nvidia_driver_name }}",
-        "nvidia_driver_new_version={{ nvidia_driver_new_version }}",
-        "nvidia_driver_installed_version={{ nvidia_driver_installed_version }}",
-        "nvidia_smi_out.stdout={{ nvidia_smi_out.stdout | default('') }}"
-      ]
-
-# Proactively remove old nvidia-firmware packages to prevent conflicts
-- name: Check for existing nvidia-firmware packages
-  ansible.builtin.shell: dpkg -l | grep -E '^ii.*nvidia-firmware' | awk '{print $2}'
-  register: existing_firmware
-  changed_when: false
-  failed_when: false
-
-- name: Remove old nvidia-firmware packages proactively
-  ansible.builtin.apt:
-    name: "{{ existing_firmware.stdout_lines }}"
-    state: absent
-    autoremove: yes
-  when: existing_firmware.stdout_lines | length > 0
-  ignore_errors: true
-
-# Install the NVIDIA display driver if not already installed
-- name: Install NVIDIA display driver
-  ansible.builtin.apt:
-    name: "{{ nvidia_driver_name }}"
-    state: present
-    update_cache: true
-  notify: nvidia_driver:reboot
-  register: driver_install
-  ignore_errors: true
-
-# Fix nvidia-firmware file conflicts if installation failed
-- name: Handle nvidia-firmware conflicts
-  when: driver_install.failed
-  block:
-    - name: Check if failure is due to nvidia-firmware conflict
-      ansible.builtin.shell: |
-        apt install -y {{ nvidia_driver_name }} 2>&1 | grep -q "trying to overwrite.*nvidia-firmware"
-      register: firmware_conflict_check
-      failed_when: false
-      changed_when: false
-
-    - name: Fix nvidia-firmware conflicts with dpkg force-overwrite
-      when: firmware_conflict_check.rc == 0
-      block:
-        - name: Find conflicting nvidia-firmware package
-          ansible.builtin.find:
-            paths: /var/cache/apt/archives
-            patterns: 'nvidia-firmware-*.deb'
-          register: firmware_debs
-
-        - name: Force install nvidia-firmware package
-          ansible.builtin.shell: |
-            dpkg -i --force-overwrite {{ firmware_debs.files[0].path }}
-          when: firmware_debs.files | length > 0
-          register: firmware_fix
-          failed_when: firmware_fix.rc != 0
-
-        - name: Fix broken dependencies after firmware install
-          ansible.builtin.apt:
-            update_cache: false
-            force_apt_get: true
-          args:
-            install_recommends: false
-          register: fix_deps
-          failed_when: fix_deps.failed
-
-        - name: Clean up old conflicting packages
-          ansible.builtin.apt:
-            autoremove: true
-
-        - name: Retry driver installation after fixing conflicts
-          ansible.builtin.apt:
-            name: "{{ nvidia_driver_name }}"
-            state: present
-            update_cache: false
-          notify: nvidia_driver:reboot
-
-    - name: Fail if not a firmware conflict
-      ansible.builtin.fail:
-        msg: "Driver installation failed for reasons other than firmware conflicts"
-      when: firmware_conflict_check.rc != 0
-
-# Fix nvidia-utils dummy package issue
-- name: Check and fix nvidia-utils dummy package
-  block:
-    - name: Extract driver version number
-      ansible.builtin.set_fact:
-        driver_version: "{{ nvidia_driver_name | regex_search('[0-9]+') }}"
-
-    - name: Check if nvidia-utils package is installed
-      ansible.builtin.shell: |
-        dpkg-query -W -f='${Installed-Size}' nvidia-utils-{{ driver_version }} 2>/dev/null || echo "0"
-      register: utils_size
-      changed_when: false
-      failed_when: false
-
-    - name: Fix nvidia-utils if it's a dummy package
-      when: utils_size.stdout | int < 100
-      block:
-        - name: Get Ubuntu repo version of nvidia-utils
-          ansible.builtin.shell: |
-            apt-cache policy nvidia-utils-{{ driver_version }} | grep -v "developer.download.nvidia.com" | grep "500.*ubuntu" | head -1 | awk '{print $1}'
-          register: ubuntu_utils_version
-          changed_when: false
-          failed_when: ubuntu_utils_version.stdout == ""
-
-        - name: Install Ubuntu repo version of nvidia-utils
-          ansible.builtin.apt:
-            name: "nvidia-utils-{{ driver_version }}={{ ubuntu_utils_version.stdout }}"
-            state: present
-            allow_downgrade: true
-          when: ubuntu_utils_version.stdout != ""
-
-# Install nvtop for GPU monitoring
-- name: Install nvtop
-  ansible.builtin.apt:
-    name: nvtop
-    state: present
-    update_cache: false
-
-# The need for a reboot is also signaled by APT, as it relays installed packages reboot hints.
-- name: Check for reboot needed
-  ansible.builtin.stat:
-    path: /var/run/reboot-required
-  register: reboot_required
-  changed_when: reboot_required.stat.exists
-  notify: nvidia_driver:reboot
-
-# This will force performing the reboot if needed when executed.
-- name: Flush reboot request
-  meta: flush_handlers
-
+- name: Apply NVIDIA driver reboot handler before dependent roles
+  ansible.builtin.meta: flush_handlers

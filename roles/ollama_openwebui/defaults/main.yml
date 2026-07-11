@@ -3,10 +3,14 @@
 
 # Ollama configuration
 ollama_host: "0.0.0.0:11434"
-ollama_install_script_url: "https://ollama.com/install.sh"
+ollama_version: "0.30.10"
+ollama_install_script_url: "https://github.com/ollama/ollama/releases/download/v{{ ollama_version }}/install.sh"
+ollama_install_script_sha256: "25f64b810b947145095956533e1bdf56eacea2673c55a7e586be4515fc882c9f"
 
 # Open WebUI Docker container configuration
-openwebui_docker_image: "ghcr.io/open-webui/open-webui:main"
+openwebui_version: "v0.10.1"
+openwebui_image_digest: "sha256:080a25a7cfc995ad64013a3827a54e681d4a4d70e5a5f79c1209206aefe13265"
+openwebui_docker_image: "ghcr.io/open-webui/open-webui@{{ openwebui_image_digest }}"
 openwebui_container_name: "open-webui"
 openwebui_host_port: 3000
 openwebui_volume_name: "open-webui"

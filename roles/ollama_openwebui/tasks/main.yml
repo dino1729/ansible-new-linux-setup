@@ -24,14 +24,39 @@
     path: /usr/local/bin/ollama
   register: ollama_binary
 
-- name: Download and install Ollama
-  ansible.builtin.shell: |
-    curl -fsSL {{ ollama_install_script_url }} | sh
-  args:
-    executable: /bin/bash
-  when: not ollama_binary.stat.exists
+- name: Read installed Ollama version
+  ansible.builtin.command: /usr/local/bin/ollama --version
+  register: installed_ollama_version
+  changed_when: false
+  failed_when: false
+  when: ollama_binary.stat.exists
+
+- name: Decide whether Ollama installation is required
+  ansible.builtin.set_fact:
+    ollama_needs_install: >-
+      {{ not ollama_binary.stat.exists or
+         ollama_version not in (installed_ollama_version.stdout | default('')) }}
+
+- name: Download verified Ollama installer
+  ansible.builtin.get_url:
+    url: "{{ ollama_install_script_url }}"
+    dest: /tmp/ollama-install.sh
+    checksum: "sha256:{{ ollama_install_script_sha256 }}"
+    mode: "0755"
+  when: ollama_needs_install
+
+- name: Install pinned Ollama release
+  ansible.builtin.command: /tmp/ollama-install.sh
+  environment:
+    OLLAMA_VERSION: "{{ ollama_version }}"
+  when: ollama_needs_install
   register: ollama_install
-  changed_when: "'Ollama has been installed' in ollama_install.stdout or 'Installing ollama' in ollama_install.stdout"
+  changed_when: true
+
+- name: Remove Ollama installer
+  ansible.builtin.file:
+    path: /tmp/ollama-install.sh
+    state: absent
 
 - name: Display Ollama installation result
   ansible.builtin.debug:
@@ -41,7 +66,7 @@
 - name: Display Ollama already installed message
   ansible.builtin.debug:
     msg: "Ollama is already installed, skipping installation"
-  when: not ollama_install.changed and ollama_binary.stat.exists
+  when: not ollama_needs_install
 
 # Configure Ollama systemd service to listen on all interfaces
 - name: Create systemd override directory for Ollama service
@@ -61,13 +86,13 @@
 
 - name: Reload systemd daemon
   ansible.builtin.systemd:
-    daemon_reload: yes
+    daemon_reload: true
   when: ollama_override.changed
 
 - name: Ensure Ollama service is enabled and started
   ansible.builtin.systemd:
     name: ollama
-    enabled: yes
+    enabled: true
     state: restarted
   when: ollama_override.changed
 
@@ -87,41 +112,26 @@
 
 # Deploy model pull script to user's home directory
 - name: Get user home directory
-  ansible.builtin.shell: "getent passwd {{ ollama_user }} | cut -d: -f6"
-  register: user_home_output
-  changed_when: false
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ ollama_user }}"
   when: ollama_user is defined
 
 - name: Deploy Ollama model pull script to user home directory
   ansible.builtin.template:
     src: pull-ollama-models.sh.j2
-    dest: "{{ user_home_output.stdout }}/pull-ollama-models.sh"
+    dest: "{{ ansible_facts.getent_passwd[ollama_user][4] }}/pull-ollama-models.sh"
     owner: "{{ ollama_user }}"
     group: "{{ ollama_user }}"
     mode: '0755'
-  when: ollama_user is defined and user_home_output.stdout is defined
+  when: ollama_user is defined
 
 # Deploy Open WebUI Docker container
-- name: Check if Open WebUI container already exists
-  ansible.builtin.command: docker ps -a -q -f name={{ openwebui_container_name }}
-  register: openwebui_container_check
-  changed_when: false
-  failed_when: false
-
-- name: Remove existing Open WebUI container if it exists
-  ansible.builtin.command: docker rm -f {{ openwebui_container_name }}
-  when: openwebui_container_check.stdout != ""
-  changed_when: true
-
-- name: Pull Open WebUI Docker image
-  ansible.builtin.command: docker pull {{ openwebui_docker_image }}
-  register: docker_pull
-  changed_when: "'Downloaded newer image' in docker_pull.stdout or 'Status: Downloaded' in docker_pull.stdout"
-
 - name: Deploy Open WebUI Docker container
   community.docker.docker_container:
     name: "{{ openwebui_container_name }}"
     image: "{{ openwebui_docker_image }}"
+    pull: missing
     state: started
     restart_policy: always
     ports:
@@ -203,3 +213,8 @@
       - "  - Run a model in CLI: ollama run <model-name>"
       - ""
       - "========================================="
+
+- name: Record Ollama and Open WebUI installation status
+  ansible.builtin.set_fact:
+    component_ollama_status: installed
+    component_openwebui_status: installed

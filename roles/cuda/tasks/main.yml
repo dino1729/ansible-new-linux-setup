@@ -1,133 +1,97 @@
 ---
-# roles/cuda/tasks/main.yml
-
-# Installs CUDA 13.0.0 on Ubuntu 25.10
-# Uses official cuda-keyring package method for repository setup
-
-- name: Set target user for CUDA configuration
-  ansible.builtin.set_fact:
-    cuda_target_user: "{{ cuda_user | default(ansible_user_id) }}"
-
-- name: Validate OS requirements for CUDA
+- name: Validate CUDA role inputs
   ansible.builtin.assert:
     that:
-      - ansible_distribution == "Ubuntu"
-      - ansible_distribution_version is version('24.04', '>=')
-    msg: |
-      This role requires Ubuntu 24.04 or higher.
-      Current: {{ ansible_distribution }} {{ ansible_distribution_version }}
-      To skip: -e skip_os_validation=true
-    quiet: false
-  when: not (skip_os_validation | default(false) | bool)
+      - effective_with_cuda | bool
+      - cuda_capable | bool
+      - ansible_architecture == 'x86_64'
+    fail_msg: "CUDA was requested for an incompatible platform."
+    quiet: true
 
-- name: Check if CUDA toolkit is already installed
-  ansible.builtin.command: dpkg-query -W cuda-toolkit-{{ cuda_package_version }}
-  register: cuda_installed
-  failed_when: cuda_installed.rc > 1
-  changed_when: false
+- name: Select NVIDIA repository identifier for CUDA
+  ansible.builtin.set_fact:
+    nvidia_repository_id: >-
+      {{ nvidia_repository_ids[platform_key][platform_version] }}
+    cuda_target_user: "{{ cuda_user | default(target_user) }}"
 
-- name: Check if cuda-keyring is already installed
-  ansible.builtin.command: dpkg-query -W cuda-keyring
-  register: keyring_installed
-  failed_when: keyring_installed.rc > 1
-  changed_when: false
-  when: cuda_installed.rc == 1
+- name: Configure CUDA repository on APT systems
+  when: ansible_os_family == "Debian"
+  block:
+    - name: Download verified NVIDIA repository keyring for CUDA
+      ansible.builtin.get_url:
+        url: "https://developer.download.nvidia.com/compute/cuda/repos/{{ nvidia_repository_id }}/x86_64/cuda-keyring_1.1-1_all.deb"
+        dest: /tmp/cuda-keyring_1.1-1_all.deb
+        checksum: "sha256:{{ nvidia_keyring_sha256[nvidia_repository_id] }}"
+        mode: "0644"
+        timeout: 300
 
-- name: Download NVIDIA CUDA keyring package
-  ansible.builtin.get_url:
-    url: "{{ cuda_keyring_url }}"
-    dest: "{{ cuda_keyring_path }}"
-    mode: '0644'
-    timeout: 300
-  retries: 3
-  delay: 10
-  register: cuda_download
-  until: cuda_download is succeeded
-  when:
-    - cuda_installed.rc == 1
-    - keyring_installed.rc == 1
+    - name: Install NVIDIA repository keyring for CUDA
+      ansible.builtin.apt:
+        deb: /tmp/cuda-keyring_1.1-1_all.deb
+        state: present
 
-- name: Install NVIDIA CUDA keyring package
-  ansible.builtin.apt:
-    deb: "{{ cuda_keyring_path }}"
-    state: present
-  when:
-    - cuda_installed.rc == 1
-    - keyring_installed.rc == 1
+    - name: Remove CUDA repository keyring installer
+      ansible.builtin.file:
+        path: /tmp/cuda-keyring_1.1-1_all.deb
+        state: absent
 
-- name: Remove cuda-keyring installer file
-  ansible.builtin.file:
-    path: "{{ cuda_keyring_path }}"
-    state: absent
-  when:
-    - cuda_installed.rc == 1
-    - keyring_installed.rc == 1
+    - name: Install pinned CUDA Toolkit on APT systems
+      ansible.builtin.apt:
+        name: "cuda-toolkit-{{ cuda_package_version }}"
+        state: present
+        update_cache: true
+      register: cuda_install
+      retries: 3
+      delay: 10
+      until: cuda_install is succeeded
 
-- name: Update APT cache after adding CUDA repository
-  ansible.builtin.apt:
-    update_cache: true
-  when: cuda_installed.rc == 1
+- name: Configure CUDA repository on Fedora
+  when: ansible_os_family == "RedHat"
+  block:
+    - name: Install verified CUDA Fedora repository
+      ansible.builtin.get_url:
+        url: "https://developer.download.nvidia.com/compute/cuda/repos/{{ nvidia_repository_id }}/x86_64/cuda-{{ nvidia_repository_id }}.repo"
+        dest: "/etc/yum.repos.d/cuda-{{ nvidia_repository_id }}.repo"
+        checksum: "sha256:{{ nvidia_fedora_repo_sha256 }}"
+        mode: "0644"
+        timeout: 300
 
-- name: Install CUDA toolkit {{ cuda_version }}
-  ansible.builtin.apt:
-    name: cuda-toolkit-{{ cuda_package_version }}
-    state: present
-    update_cache: false
-  when: cuda_installed.rc == 1
+    - name: Install pinned CUDA Toolkit on Fedora
+      ansible.builtin.dnf:
+        name: "cuda-toolkit-{{ cuda_package_version }}"
+        state: present
+      register: cuda_install
 
-- name: Create CUDA environment configuration file
+- name: Install CUDA environment configuration
   ansible.builtin.copy:
     dest: /etc/profile.d/cuda.sh
-    mode: '0755'
+    mode: "0644"
     content: |
-      # CUDA environment variables
+      # Managed by ansible-new-linux-setup
       export PATH=/usr/local/cuda-{{ cuda_version_major }}.{{ cuda_version_minor }}/bin${PATH:+:${PATH}}
       export LD_LIBRARY_PATH=/usr/local/cuda-{{ cuda_version_major }}.{{ cuda_version_minor }}/lib64${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}
       export CUDA_HOME=/usr/local/cuda-{{ cuda_version_major }}.{{ cuda_version_minor }}
 
-- name: Get user home directory
-  ansible.builtin.shell: "getent passwd {{ cuda_target_user }} | cut -d: -f6"
-  register: user_home_output
-  changed_when: false
+- name: Resolve CUDA user home
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ cuda_target_user }}"
 
-- name: Set user home directory variable
-  ansible.builtin.set_fact:
-    cuda_user_home: "{{ user_home_output.stdout }}"
-
-- name: Add CUDA environment to .zshrc
+- name: Add CUDA environment to target user's Zsh configuration
   ansible.builtin.lineinfile:
-    path: "{{ cuda_user_home }}/.zshrc"
+    path: "{{ ansible_facts.getent_passwd[cuda_target_user][4] }}/.zshrc"
     line: "source /etc/profile.d/cuda.sh"
-    create: false
+    create: true
+    owner: "{{ cuda_target_user }}"
+    group: "{{ cuda_target_user }}"
+    mode: "0644"
     state: present
-  become: false
 
-- name: Verify CUDA installation with nvcc
-  ansible.builtin.shell: |
-    source /etc/profile.d/cuda.sh
-    nvcc --version
-  args:
-    executable: /bin/bash
+- name: Verify CUDA compiler
+  ansible.builtin.command: "/usr/local/cuda-{{ cuda_version_major }}.{{ cuda_version_minor }}/bin/nvcc --version"
   register: nvcc_version
   changed_when: false
-  ignore_errors: true
 
-- name: Display CUDA version
-  ansible.builtin.debug:
-    msg:
-      - "========================================="
-      - "✓ CUDA Toolkit {{ cuda_version }} installed successfully!"
-      - "========================================="
-      - "{{ nvcc_version.stdout_lines }}"
-      - ""
-      - "CUDA is available at: /usr/local/cuda-{{ cuda_version_major }}.{{ cuda_version_minor }}"
-      - "Run 'source /etc/profile.d/cuda.sh' or reconnect to use nvcc"
-  when: nvcc_version.rc == 0
-
-- name: Warn if CUDA verification failed
-  ansible.builtin.debug:
-    msg:
-      - "WARNING: CUDA installation completed but nvcc verification failed"
-      - "You may need to reconnect or reboot for PATH updates to take effect"
-  when: nvcc_version.rc != 0
-
+- name: Record CUDA installation status
+  ansible.builtin.set_fact:
+    component_cuda_status: installed

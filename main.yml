@@ -7,17 +7,17 @@
 # - nvm for Node.js version management
 # - Homebrew (Linux) package manager
 # - AI Coding Tools (Cursor, Claude Code, Gemini CLI, OpenAI Codex)
-# - Optional: Latest NVIDIA driver + nvtop
+# - Optional: pinned NVIDIA driver branch + nvtop
 # - Optional: Docker with NVIDIA Container Toolkit
 # - Optional: CUDA Toolkit
 # - Optional: Ollama + Open WebUI (local LLM stack)
 #
 # Supported Operating Systems:
-# - Ubuntu 22.04, 24.04, 25.10
-# - Debian 11, 12
-# - Fedora 39, 40, 41
-# - Raspbian (Raspberry Pi OS)
-# - WSL2 (Ubuntu/Debian)
+# - Ubuntu 24.04, 26.04
+# - Debian 12, 13
+# - Fedora 44
+# - 64-bit Raspberry Pi OS based on Debian 12/13
+# - WSL2 Ubuntu 24.04/26.04
 #
 # All tools are installed to /home/$USER (user home directory)
 # All shell configurations go to .zshrc only
@@ -28,25 +28,23 @@
 # with_homebrew: true       - Enable Homebrew (Linux) installation
 # with_nvm: true            - Enable nvm (Node Version Manager) installation (appends to .zshrc)
 # with_coding_tools: true   - Enable AI coding tools (Cursor, Claude Code, Gemini CLI, OpenAI Codex) - requires nvm
-# with_driver: true         - Enable NVIDIA driver installation (skipped on WSL2/Raspbian)
-# with_docker: true         - Enable Docker installation (adds NVIDIA Container Toolkit if with_driver=true)
-# with_ollama: true         - Enable Ollama and Open WebUI installation (requires Docker)
-# with_cuda: true           - Enable CUDA toolkit installation
+# with_driver: auto         - Install only when a supported physical NVIDIA GPU is detected
+# with_docker: auto         - Enable Docker on supported platforms
+# with_ollama: auto         - Enable Ollama and Open WebUI when Docker is enabled
+# with_cuda: auto           - Install only when a supported NVIDIA GPU path is detected
 # final_reboot: false       - Force final reboot after all installations for clean driver state
 #
 # Installation Order (optimized for reliability):
 # 1. Zsh setup first - Creates base .zshrc file
 # 2. User tools (pyenv, homebrew, nvm, coding_tools) - Append configs to .zshrc
 # 3. NVIDIA driver - Required for GPU, more complex
-# 4. GPU test - Quick validation
-# 5. Docker with NVIDIA toolkit - Depends on driver
-# 6. Ollama + Open WebUI - Depends on Docker
-# 7. CUDA toolkit last - Most complex, won't block other tools if it fails
+# 4. Docker with NVIDIA toolkit - Depends on driver
+# 5. Ollama + Open WebUI - Depends on Docker
+# 6. CUDA toolkit
+# 7. GPU test - Authoritative validation after all GPU components
 #
-# Optional overrides:
-# nvidia_driver_name: ""    - Override auto-detected driver (e.g., "nvidia-driver-550" or "nvidia-driver-580-open")
-# force_open_driver: ""     - Force open kernel modules (true/false), leave empty for auto-detection
-# cuda_version: "13.0.0"    - Override CUDA version (only used when with_cuda=true)
+# Version and checksum overrides are centralized in
+# group_vars/all/os_compatibility.yml.
 #
 # Usage:
 #   # Full installation
@@ -112,13 +110,16 @@
       register: apt_lock_check
       failed_when: false
       changed_when: false
+      when: ansible_os_family == "Debian"
 
     - name: Warn if APT is locked
       ansible.builtin.debug:
         msg:
           - "WARNING: APT is currently locked by another process"
           - "Playbook will wait for locks to clear before proceeding"
-      when: apt_lock_check.rc == 0
+      when:
+        - ansible_os_family == "Debian"
+        - apt_lock_check.rc == 0
 
 # The init play collects system facts and validates the environment
 # Runs without privilege escalation (become=false)
@@ -136,48 +137,14 @@
 # 1. Zsh setup - Creates base .zshrc (MUST be first!)
 # 2. User environment tools (pyenv, homebrew, nvm, coding_tools) - Append to .zshrc
 # 3. NVIDIA driver - More complex, kernel modules, but required for GPU
-# 4. GPU test - Quick validation after driver
-# 5. Docker with NVIDIA toolkit - Moderate complexity, depends on driver
-# 6. Ollama + Open WebUI - Depends on Docker
-# 7. CUDA toolkit - Most complex, large download, can fail without blocking other tools
+# 4. Docker with NVIDIA toolkit - Moderate complexity, depends on driver
+# 5. Ollama + Open WebUI - Depends on Docker
+# 6. CUDA toolkit
+# 7. GPU validation - Runs after every enabled GPU component
 - name: Main
   hosts: all
   become: true
   gather_facts: false
-  tasks:
-    - name: Install pip (Python package manager) [Debian/Ubuntu]
-      ansible.builtin.apt:
-        name: python3-pip
-        state: present
-        update_cache: yes
-      when: ansible_os_family == "Debian"
-      tags:
-        - pip
-
-    - name: Install pip (Python package manager) [Fedora]
-      ansible.builtin.dnf:
-        name: python3-pip
-        state: present
-        update_cache: yes
-      when: ansible_os_family == "RedHat"
-      tags:
-        - pip
-
-    - name: Get Python 3 version
-      ansible.builtin.shell: python3 --version | awk '{print $2}' | cut -d. -f1,2
-      register: python_version
-      changed_when: false
-      tags:
-        - pip
-
-    - name: Remove EXTERNALLY-MANAGED file to allow pip system-wide installations
-      ansible.builtin.file:
-        path: "/usr/lib/python{{ python_version.stdout }}/EXTERNALLY-MANAGED"
-        state: absent
-      when: ansible_os_family == "Debian"
-      tags:
-        - pip
-
   roles:
     # Install user environment tools first (independent, fast, unlikely to fail)
     # NOTE: zsh_setup MUST run first because it creates a new .zshrc file
@@ -185,55 +152,55 @@
     - role: zsh_setup
       vars:
         zsh_user: "{{ target_user }}"
-      when: with_zsh | default(true) | bool
+      when: effective_with_zsh
 
     - role: pyenv
       vars:
         pyenv_user: "{{ target_user }}"
-      when: with_pyenv | default(true) | bool
+      when: effective_with_pyenv
 
     - role: homebrew
       vars:
         homebrew_user: "{{ target_user }}"
-      when: with_homebrew | default(true) | bool
+      when: effective_with_homebrew
 
     - role: nvm
       vars:
         nvm_user: "{{ target_user }}"
-      when: with_nvm | default(true) | bool
+      when: effective_with_nvm
 
     - role: coding_tools
       vars:
         coding_tools_user: "{{ target_user }}"
-      when: with_coding_tools | default(true) | bool
+      when: effective_with_coding_tools
 
     # Install NVIDIA driver (required for all GPU functionality)
     - role: nvidia_driver
-      when: with_driver | default(true) | bool
-
-    # Basic GPU test (validates driver installation)
-    - role: gpu_test
-      when: with_driver | default(true) | bool
+      when: effective_with_driver
 
     # Install Docker (with NVIDIA toolkit if driver is enabled)
     - role: nvidia_docker
       vars:
         docker_user: "{{ target_user }}"
-      when: with_docker | default(true) | bool
+      when: effective_with_docker
 
     # Install Ollama and Open WebUI (requires Docker)
     - role: ollama_openwebui
       vars:
         ollama_user: "{{ target_user }}"
       when:
-        - with_ollama | default(true) | bool
-        - with_docker | default(true) | bool
+        - effective_with_ollama
+        - effective_with_docker
 
     # Install CUDA last (most complex, large download, won't block other tools if it fails)
     - role: cuda
       vars:
         cuda_user: "{{ target_user }}"
-      when: with_cuda | default(true) | bool
+      when: effective_with_cuda
+
+    # Validate enabled GPU components only after Docker and CUDA are installed.
+    - role: gpu_test
+      when: effective_with_driver or effective_with_cuda or effective_with_nvidia_container_toolkit
 
 # Optional final reboot to ensure all drivers and modules are cleanly loaded
 - name: Final reboot
@@ -257,46 +224,21 @@
       ansible.builtin.debug:
         msg:
           - "========================================="
-          - "✓ Development Environment Setup Complete!"
+          - "Development Environment Setup Complete"
           - "========================================="
-          - "Your environment is ready for {{ target_user }}!"
-          - ""
-          - "Installed components:"
-          - "  ✓ Zsh with Oh My Zsh + Powerlevel10k theme"
-          - "  ✓ pyenv for Python version management"
-          - "  ✓ Homebrew package manager (Linux)"
-          - "  ✓ nvm and Node.js/npm"
-          - "  ✓ AI coding tools - Cursor, Claude Code, Gemini CLI, Codex"
-          - "  ✓ Latest NVIDIA driver with nvidia-smi (if enabled)"
-          - "  ✓ nvtop GPU monitoring tool (if driver enabled)"
-          - "  ✓ Docker (standard or with NVIDIA toolkit if driver enabled)"
-          - "  ✓ Ollama + Open WebUI for local LLMs (if enabled)"
-          - "  ✓ CUDA toolkit with nvcc compiler (if enabled)"
-          - ""
-          - "Installation strategy:"
-          - "  - Easy components installed first (zsh, pyenv, nvm)"
-          - "  - Complex GPU components installed last (driver, CUDA)"
-          - "  - This ensures dev tools work even if GPU setup encounters issues"
-          - ""
-          - "Next steps:"
-          - "  1. Activate changes:"
-          - "     - Log out and back in (recommended)"
-          - "     - OR run: exec zsh"
-          - "     - For Docker: newgrp docker (if installed)"
-          - "  2. Configure Powerlevel10k: p10k configure"
-          - "  3. Install Python versions: pyenv install 3.12.0"
-          - "  4. Test GPU (if enabled): nvidia-smi"
-          - "  5. Test CUDA (if enabled): nvcc --version"
-          - "  6. Test Docker (if enabled): docker ps"
-          - "  7. Test Docker GPU: docker run --rm --gpus all nvidia/cuda:13.0.0-base-ubuntu22.04 nvidia-smi"
-          - ""
-          - "Documentation:"
-          - "  - Full guide: README.md"
-          - "  - Architecture: ARCHITECTURE.md"
-          - ""
-          - "All tools installed to: /home/{{ target_user }}"
-          - "Shell configuration: ~/.zshrc"
-          - ""
-          - "Happy coding!"
+          - "User: {{ target_user }}"
+          - "Platform: {{ platform_key }} {{ platform_version }} ({{ ansible_architecture }})"
+          - "Zsh: {{ 'installed' if effective_with_zsh else 'disabled' }}"
+          - "pyenv: {{ 'installed' if effective_with_pyenv else 'disabled' }}"
+          - "Homebrew: {{ 'installed' if effective_with_homebrew else 'disabled' }}"
+          - "nvm/Node.js: {{ 'installed' if effective_with_nvm else 'disabled' }}"
+          - "AI coding tools: {{ 'installed' if effective_with_coding_tools else 'disabled' }}"
+          - "NVIDIA driver: {{ component_driver_status | default('disabled') }}"
+          - "Docker: {{ component_docker_status | default('disabled') }}"
+          - "NVIDIA Container Toolkit: {{ component_nvidia_container_status | default('disabled') }}"
+          - "Ollama: {{ component_ollama_status | default('disabled') }}"
+          - "Open WebUI: {{ component_openwebui_status | default('disabled') }}"
+          - "CUDA: {{ component_cuda_status | default('disabled') }}"
+          - "GPU validation: {{ component_gpu_validation_status | default('not requested') }}"
+          - "Next: reconnect (or run exec zsh); use newgrp docker if Docker was enabled."
           - "========================================="
-

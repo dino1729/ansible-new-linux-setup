@@ -1,103 +1,136 @@
 ---
-# roles/init/tasks/main.yml
-
-# Performs initialization tasks: OS validation and user setup
-
-- name: Set target user (current user running playbook)
+- name: Set target user
   ansible.builtin.set_fact:
     target_user: "{{ ansible_user_id }}"
 
-- name: Display OS compatibility information
-  ansible.builtin.debug:
-    msg:
-      - "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-      - "OS Compatibility Check"
-      - "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-      - "Current OS:       {{ ansible_distribution }} {{ ansible_distribution_version }}"
-      - "OS Family:        {{ ansible_os_family }}"
-      - "Target User:      {{ target_user }}"
-      - ""
-      - "Supported distributions:"
-      - "  - Ubuntu 22.04, 24.04, 25.10"
-      - "  - Debian 11, 12"
-      - "  - Fedora 39, 40, 41"
-      - "  - Raspbian (latest)"
-      - "  - WSL2 (Ubuntu/Debian)"
-      - "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-  when: show_compatibility_info | default(true) | bool
+- name: Detect Raspberry Pi hardware
+  ansible.builtin.stat:
+    path: /proc/device-tree/model
+  register: raspberry_pi_model
+  when: not (platform_test_mode | default(false) | bool)
 
-- name: Check OS distribution is supported
-  ansible.builtin.assert:
-    that:
-      - ansible_distribution in ["Ubuntu", "Debian", "Fedora", "Raspbian"]
-    fail_msg: |
-      ❌ Unsupported OS Distribution: {{ ansible_distribution }}
-
-      This playbook supports:
-        - Ubuntu 22.04, 24.04, 25.10
-        - Debian 11, 12
-        - Fedora 39, 40, 41
-        - Raspbian (Raspberry Pi OS)
-
-      Current: {{ ansible_distribution }} {{ ansible_distribution_version }}
-
-      To bypass (not recommended): -e skip_os_validation=true
-    quiet: false
-  when: not (skip_os_validation | default(false) | bool)
-
-- name: Validate Ubuntu version meets minimum requirements
-  ansible.builtin.assert:
-    that:
-      - ansible_distribution_version is version(ubuntu_min_version, '>=')
-    fail_msg: |
-      ❌ Ubuntu Version Too Old
-      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-      Current:   Ubuntu {{ ansible_distribution_version }}
-      Required:  Ubuntu {{ ubuntu_min_version }} or higher
-      Tested on: Ubuntu {{ ubuntu_tested_version }}
-
-      Solutions:
-      1. Upgrade to Ubuntu {{ ubuntu_tested_version }} (recommended)
-      2. Upgrade to Ubuntu {{ ubuntu_min_version }} minimum
-      3. Skip validation: -e skip_os_validation=true
-      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-    quiet: false
-  when:
-    - ansible_distribution == "Ubuntu"
-    - not (skip_os_validation | default(false) | bool)
-
-- name: Display info for non-Ubuntu distributions
-  ansible.builtin.debug:
-    msg:
-      - "⚠️  Note: Non-Ubuntu Distribution Detected"
-      - "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-      - "Distribution: {{ ansible_distribution }} {{ ansible_distribution_version }}"
-      - ""
-      - "This playbook is fully tested on Ubuntu but supports:"
-      - "  - Debian 11, 12"
-      - "  - Fedora 39, 40, 41"
-      - "  - Raspbian (Raspberry Pi OS)"
-      - ""
-      - "Most features will work. Some GPU features may require adjustments."
-      - "Proceeding with installation..."
-      - "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-  when:
-    - ansible_distribution != "Ubuntu"
-    - show_compatibility_info | default(true) | bool
-
-- name: Detect WSL2 environment
+- name: Detect platform traits
   ansible.builtin.set_fact:
-    is_wsl: "{{ 'microsoft' in ansible_kernel | lower or 'WSL' in ansible_kernel }}"
+    is_wsl: >-
+      {{ platform_test_is_wsl if platform_test_mode | default(false) | bool else
+         ('microsoft' in (ansible_kernel | lower) or
+          'wsl' in (ansible_kernel | lower)) }}
+    is_raspberry_pi: >-
+      {{ platform_test_is_raspberry_pi if platform_test_mode | default(false) | bool else
+         (ansible_distribution in ['Raspbian', 'Raspberry Pi OS'] or
+          (ansible_lsb.id | default('') | lower) == 'raspbian' or
+          raspberry_pi_model.stat.exists) }}
 
-- name: Debug info
+- name: Select platform policy key
+  ansible.builtin.set_fact:
+    platform_key: >-
+      {{ 'raspbian' if is_raspberry_pi else (ansible_distribution | lower) }}
+    platform_version: >-
+      {{ ansible_distribution_version if ansible_distribution == 'Ubuntu' else
+         (ansible_distribution_major_version | default(ansible_distribution_version.split('.')[0], true)) }}
+
+- name: Load platform policy
+  ansible.builtin.set_fact:
+    platform_policy: "{{ supported_distributions.get(platform_key, {}) }}"
+
+- name: Validate supported platform
+  ansible.builtin.assert:
+    that:
+      - platform_policy | length > 0
+      - platform_version in platform_policy.tested_versions
+      - ansible_architecture in platform_policy.architectures
+    fail_msg: >-
+      Unsupported platform: {{ ansible_distribution }}
+      {{ platform_version }} ({{ ansible_architecture }}).
+      Supported policy: {{ supported_distributions | to_nice_yaml }}
+    quiet: true
+  when: not (skip_os_validation | bool)
+
+- name: Detect physical NVIDIA GPU
+  ansible.builtin.shell: |
+    for vendor_file in /sys/bus/pci/devices/*/vendor; do
+      [ -r "$vendor_file" ] || continue
+      [ "$(cat "$vendor_file")" = "0x10de" ] && exit 0
+    done
+    exit 1
+  args:
+    executable: /bin/sh
+  register: nvidia_pci_probe
+  changed_when: false
+  failed_when: false
+  when:
+    - not (platform_test_mode | default(false) | bool)
+    - not is_wsl
+    - not is_raspberry_pi
+
+- name: Detect WSL NVIDIA passthrough
+  ansible.builtin.command: nvidia-smi --query-gpu=name --format=csv,noheader
+  register: wsl_nvidia_smi
+  changed_when: false
+  failed_when: false
+  when:
+    - not (platform_test_mode | default(false) | bool)
+    - is_wsl
+
+- name: Compute platform capabilities
+  ansible.builtin.set_fact:
+    nvidia_gpu_present: >-
+      {{ platform_test_nvidia_gpu_present if platform_test_mode | default(false) | bool else
+         ((is_wsl and (wsl_nvidia_smi.rc | default(1)) == 0) or
+          (not is_wsl and (nvidia_pci_probe.rc | default(1)) == 0)) }}
+    driver_capable: >-
+      {{ platform_policy.gpu_driver | default(false) | bool and
+         ansible_architecture == 'x86_64' and not is_wsl and
+         not is_raspberry_pi }}
+    cuda_capable: >-
+      {{ platform_policy.cuda | default(false) | bool and
+         ansible_architecture == 'x86_64' and not is_raspberry_pi }}
+    docker_capable: "{{ platform_policy.docker | default(false) | bool }}"
+    ollama_capable: "{{ platform_policy.ollama | default(false) | bool }}"
+
+- name: Resolve requested core and driver features
+  ansible.builtin.set_fact:
+    effective_with_zsh: "{{ with_zsh | default(true) | bool }}"
+    effective_with_pyenv: "{{ with_pyenv | default(true) | bool }}"
+    effective_with_homebrew: "{{ with_homebrew | default(true) | bool }}"
+    effective_with_nvm: "{{ with_nvm | default(true) | bool }}"
+    effective_with_coding_tools: "{{ with_coding_tools | default(true) | bool }}"
+    effective_with_driver: >-
+      {{ (with_driver | bool) if with_driver is defined else
+         (driver_capable and nvidia_gpu_present) }}
+    effective_with_docker: >-
+      {{ (with_docker | bool) if with_docker is defined else docker_capable }}
+
+- name: Resolve CUDA and Ollama features
+  ansible.builtin.set_fact:
+    effective_with_cuda: >-
+      {{ (with_cuda | bool) if with_cuda is defined else
+         (cuda_capable and nvidia_gpu_present) }}
+    effective_with_ollama: >-
+      {{ (with_ollama | bool) if with_ollama is defined else
+         (ollama_capable and effective_with_docker) }}
+    effective_with_nvidia_container_toolkit: >-
+      {{ effective_with_docker and nvidia_gpu_present and
+         (driver_capable or is_wsl) }}
+
+- name: Reject incompatible explicit feature requests
+  ansible.builtin.assert:
+    that:
+      - not (effective_with_driver and (not driver_capable or not nvidia_gpu_present))
+      - not (effective_with_cuda and not cuda_capable)
+      - not (effective_with_docker and not docker_capable)
+      - not (effective_with_ollama and (not ollama_capable or not effective_with_docker))
+      - not (effective_with_coding_tools and not effective_with_nvm)
+    fail_msg: >-
+      Requested features are incompatible with {{ platform_key }}
+      {{ platform_version }} ({{ ansible_architecture }}),
+      WSL={{ is_wsl }}, NVIDIA GPU={{ nvidia_gpu_present }}.
+    quiet: true
+
+- name: Display resolved installation profile
   ansible.builtin.debug:
-    msg: [
-      "ansible_version={{ ansible_version }}",
-      "ansible_user_id={{ ansible_user_id }}",
-      "target_user={{ target_user }}",
-      "ansible_os_family={{ ansible_os_family }}",
-      "ansible_distribution={{ ansible_distribution }}",
-      "ansible_distribution_version={{ ansible_distribution_version }}",
-      "is_wsl={{ is_wsl }}"
-    ]
-
+    msg:
+      - "Platform: {{ platform_key }} {{ platform_version }} ({{ ansible_architecture }})"
+      - "WSL: {{ is_wsl }}; Raspberry Pi: {{ is_raspberry_pi }}; NVIDIA GPU: {{ nvidia_gpu_present }}"
+      - "Driver={{ effective_with_driver }}, Docker={{ effective_with_docker }}, CUDA={{ effective_with_cuda }}, Ollama={{ effective_with_ollama }}"
+  when: show_compatibility_info | bool
