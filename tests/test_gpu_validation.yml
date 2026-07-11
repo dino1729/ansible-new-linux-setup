@@ -1,0 +1,52 @@
+---
+- name: Test successful mocked GPU validation
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files:
+    - ../group_vars/all/os_compatibility.yml
+  vars:
+    effective_with_driver: true
+    effective_with_cuda: true
+    effective_with_nvidia_container_toolkit: true
+    is_wsl: false
+    nvidia_gpu_present: true
+    gpu_validation_mock:
+      nvidia_smi_rc: 0
+      nvcc_rc: 0
+      docker_gpu_rc: 0
+  roles:
+    - gpu_test
+
+- name: Test failing mocked GPU validation
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files:
+    - ../group_vars/all/os_compatibility.yml
+  vars:
+    effective_with_driver: true
+    effective_with_cuda: false
+    effective_with_nvidia_container_toolkit: false
+    is_wsl: false
+    nvidia_gpu_present: true
+    gpu_validation_mock:
+      nvidia_smi_rc: 1
+  tasks:
+    - name: Expect GPU validation failure
+      block:
+        - name: Run failing GPU validation role
+          ansible.builtin.include_role:
+            name: gpu_test
+        - name: Mark unexpected success
+          ansible.builtin.set_fact:
+            gpu_failure_caught: false
+      rescue:
+        - name: Mark expected failure
+          ansible.builtin.set_fact:
+            gpu_failure_caught: true
+
+    - name: Require the failed validation to stop the role
+      ansible.builtin.assert:
+        that: gpu_failure_caught | bool
+        quiet: true

@@ -1,0 +1,14 @@
+---
+profile: moderate
+
+# Public role inputs intentionally use the repository's established unprefixed
+# names (for example, with_cuda and target_user). Renaming them would be a
+# breaking interface change, so enforce the remaining moderate-profile rules.
+skip_list:
+  - var-naming[no-role-prefix]
+
+exclude_paths:
+  - .cache/
+  - .venv/
+  - requirements-controller-py311.lock
+  - requirements-controller-py312.lock

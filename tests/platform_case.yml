@@ -1,0 +1,27 @@
+---
+- name: Resolve platform case
+  ansible.builtin.include_role:
+    name: init
+  vars:
+    platform_test_mode: true
+    platform_test_is_wsl: "{{ platform_case.is_wsl }}"
+    platform_test_is_raspberry_pi: "{{ platform_case.is_raspberry_pi }}"
+    platform_test_nvidia_gpu_present: "{{ platform_case.gpu }}"
+    ansible_distribution: "{{ platform_case.distribution }}"
+    ansible_distribution_version: "{{ platform_case.version }}"
+    ansible_distribution_major_version: "{{ platform_case.version.split('.')[0] }}"
+    ansible_architecture: "{{ platform_case.architecture }}"
+    ansible_kernel: "{{ 'microsoft-standard-WSL2' if platform_case.is_wsl else 'test-kernel' }}"
+    ansible_user_id: testuser
+    ansible_os_family: "{{ platform_case.os_family }}"
+
+- name: Assert resolved platform case
+  ansible.builtin.assert:
+    that:
+      - effective_with_driver == platform_case.expected_driver
+      - effective_with_cuda == platform_case.expected_cuda
+      - effective_with_docker == platform_case.expected_docker
+      - effective_with_ollama == platform_case.expected_ollama
+      - effective_with_nvidia_container_toolkit == platform_case.expected_toolkit
+    fail_msg: "Feature resolution failed for {{ platform_case.name }}"
+    quiet: true

@@ -1,0 +1,17 @@
+---
+- name: Exercise pinned Zsh core role
+  hosts: localhost
+  connection: local
+  become: true
+  gather_facts: true
+  vars_files:
+    - ../group_vars/all/os_compatibility.yml
+  pre_tasks:
+    - name: Create smoke-test user
+      ansible.builtin.user:
+        name: codex-smoke
+        create_home: true
+        shell: /bin/sh
+  roles:
+    - role: zsh_setup
+      zsh_user: codex-smoke

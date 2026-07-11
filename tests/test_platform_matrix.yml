@@ -1,0 +1,101 @@
+---
+- name: Test supported platform feature matrix
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files:
+    - ../group_vars/all/os_compatibility.yml
+  vars:
+    platform_cases:
+      - name: ubuntu-24-gpu
+        distribution: Ubuntu
+        version: "24.04"
+        architecture: x86_64
+        os_family: Debian
+        is_wsl: false
+        is_raspberry_pi: false
+        gpu: true
+        expected_driver: true
+        expected_cuda: true
+        expected_docker: true
+        expected_ollama: true
+        expected_toolkit: true
+      - name: ubuntu-24-cpu
+        distribution: Ubuntu
+        version: "24.04"
+        architecture: x86_64
+        os_family: Debian
+        is_wsl: false
+        is_raspberry_pi: false
+        gpu: false
+        expected_driver: false
+        expected_cuda: false
+        expected_docker: true
+        expected_ollama: true
+        expected_toolkit: false
+      - name: debian-13-gpu
+        distribution: Debian
+        version: "13"
+        architecture: x86_64
+        os_family: Debian
+        is_wsl: false
+        is_raspberry_pi: false
+        gpu: true
+        expected_driver: true
+        expected_cuda: true
+        expected_docker: true
+        expected_ollama: true
+        expected_toolkit: true
+      - name: fedora-44-gpu
+        distribution: Fedora
+        version: "44"
+        architecture: x86_64
+        os_family: RedHat
+        is_wsl: false
+        is_raspberry_pi: false
+        gpu: true
+        expected_driver: true
+        expected_cuda: true
+        expected_docker: true
+        expected_ollama: true
+        expected_toolkit: true
+      - name: ubuntu-24-wsl-gpu
+        distribution: Ubuntu
+        version: "24.04"
+        architecture: x86_64
+        os_family: Debian
+        is_wsl: true
+        is_raspberry_pi: false
+        gpu: true
+        expected_driver: false
+        expected_cuda: true
+        expected_docker: true
+        expected_ollama: true
+        expected_toolkit: true
+      - name: raspberry-pi-os-64
+        distribution: Debian
+        version: "12.11"
+        architecture: aarch64
+        os_family: Debian
+        is_wsl: false
+        is_raspberry_pi: true
+        gpu: false
+        expected_driver: false
+        expected_cuda: false
+        expected_docker: true
+        expected_ollama: true
+        expected_toolkit: false
+  tasks:
+    - name: Exercise each supported platform profile
+      ansible.builtin.include_tasks: platform_case.yml
+      loop: "{{ platform_cases }}"
+      loop_control:
+        loop_var: platform_case
+
+    - name: Assert removed releases are not supported
+      ansible.builtin.assert:
+        that:
+          - "'22.04' not in supported_distributions.ubuntu.tested_versions"
+          - "'11' not in supported_distributions.debian.tested_versions"
+          - "'41' not in supported_distributions.fedora.tested_versions"
+        quiet: true
